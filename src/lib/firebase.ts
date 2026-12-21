@@ -22,16 +22,18 @@ const localConfigModules = import.meta.glob('../../firebase-applet-config.json',
 const localConfig: Partial<FirebaseClientConfig> =
   Object.values(localConfigModules)[0] || {};
 
+const cleanEnv = (v?: string): string => (v || '').trim().replace(/^['"]|['"]$/g, '');
+
 export const firebaseConfig: FirebaseClientConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || localConfig.apiKey || '',
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || localConfig.authDomain || '',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || localConfig.projectId || '',
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || localConfig.storageBucket || '',
+  apiKey: cleanEnv(import.meta.env.VITE_FIREBASE_API_KEY) || localConfig.apiKey || '',
+  authDomain: cleanEnv(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN) || localConfig.authDomain || '',
+  projectId: cleanEnv(import.meta.env.VITE_FIREBASE_PROJECT_ID) || localConfig.projectId || '',
+  storageBucket: cleanEnv(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET) || localConfig.storageBucket || '',
   messagingSenderId:
-    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || localConfig.messagingSenderId || '',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || localConfig.appId || '',
+    cleanEnv(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID) || localConfig.messagingSenderId || '',
+  appId: cleanEnv(import.meta.env.VITE_FIREBASE_APP_ID) || localConfig.appId || '',
   firestoreDatabaseId:
-    import.meta.env.VITE_FIREBASE_DATABASE_ID || localConfig.firestoreDatabaseId || undefined,
+    cleanEnv(import.meta.env.VITE_FIREBASE_DATABASE_ID) || localConfig.firestoreDatabaseId || undefined,
 };
 
 if (!firebaseConfig.apiKey || !firebaseConfig.projectId) {

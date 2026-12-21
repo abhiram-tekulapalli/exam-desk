@@ -16,33 +16,146 @@ const FIREBASE_PROJECT_ID =
   cleanEnv(process.env.GOOGLE_CLOUD_PROJECT) ||
   '';
 
+const GOOGLE_SECURETOKEN_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
 interface VerifiedUser {
   uid: string;
   email: string | null;
   emailVerified: boolean;
 }
 
-let cachedVerifyIdToken: ((token: string) => Promise<{
-  uid: string;
-  email?: string;
-  email_verified?: boolean;
-}>) | null = null;
-
-async function getVerifyIdToken() {
-  if (cachedVerifyIdToken) return cachedVerifyIdToken;
-  const { getApp, getApps, initializeApp } = await import('firebase-admin/app');
-  const { getAuth } = await import('firebase-admin/auth');
-  if (!FIREBASE_PROJECT_ID && getApps().length === 0) {
-    throw Object.assign(new Error('Server Firebase project ID is not configured'), {
-      isConfigError: true,
-    });
+class TokenVerifyError extends Error {
+  statusCode: number;
+  constructor(message: string, statusCode: number) {
+    super(message);
+    this.statusCode = statusCode;
   }
-  const adminApp = getApps().length
-    ? getApp()
-    : initializeApp({ projectId: FIREBASE_PROJECT_ID });
-  const auth = getAuth(adminApp);
-  cachedVerifyIdToken = (token: string) => auth.verifyIdToken(token);
-  return cachedVerifyIdToken;
+}
+
+let cachedCerts: Record<string, string> | null = null;
+let cachedCertsExpiresAt = 0;
+
+async function fetchGooglePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && cachedCerts && now < cachedCertsExpiresAt) {
+    return cachedCerts;
+  }
+  const resp = await fetch(GOOGLE_SECURETOKEN_CERTS_URL);
+  if (!resp.ok) {
+    throw new TokenVerifyError(
+      `Unable to reach Google authentication servers (HTTP ${resp.status}). Please try again.`,
+      503
+    );
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  let maxAgeSec = 3600;
+  const cacheControl = resp.headers.get('cache-control') || '';
+  const match = cacheControl.match(/max-age=(\d+)/i);
+  if (match) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed > 0) maxAgeSec = parsed;
+  }
+  cachedCerts = certs;
+  cachedCertsExpiresAt = now + maxAgeSec * 1000;
+  return certs;
+}
+
+function decodeBase64UrlJson<T>(segment: string): T {
+  const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const json = Buffer.from(padded, 'base64').toString('utf8');
+  return JSON.parse(json) as T;
+}
+
+async function verifyFirebaseIdToken(token: string): Promise<VerifiedUser> {
+  if (!FIREBASE_PROJECT_ID) {
+    throw new TokenVerifyError('Server Firebase project configuration is missing', 500);
+  }
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    throw new TokenVerifyError('Invalid or expired authentication token (malformed JWT)', 401);
+  }
+  const [headerB64, payloadB64, signatureB64] = parts;
+
+  let header: { alg?: string; kid?: string };
+  let payload: {
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    auth_time?: number;
+    email?: string;
+    email_verified?: boolean;
+  };
+  try {
+    header = decodeBase64UrlJson(headerB64);
+    payload = decodeBase64UrlJson(payloadB64);
+  } catch {
+    throw new TokenVerifyError('Invalid or expired authentication token (decode failed)', 401);
+  }
+
+  if (header.alg !== 'RS256' || !header.kid || typeof header.kid !== 'string') {
+    throw new TokenVerifyError('Invalid or expired authentication token (invalid header)', 401);
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    throw new TokenVerifyError(
+      'Authentication session expired. Please refresh the page or sign in again.',
+      401
+    );
+  }
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
+    throw new TokenVerifyError('Invalid or expired authentication token (future iat)', 401);
+  }
+  if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300) {
+    throw new TokenVerifyError('Invalid or expired authentication token (future auth_time)', 401);
+  }
+  if (payload.aud !== FIREBASE_PROJECT_ID) {
+    throw new TokenVerifyError(
+      `Server Firebase project ID mismatch (configured: "${FIREBASE_PROJECT_ID}", token audience: "${payload.aud || 'unknown'}"). Set FIREBASE_PROJECT_ID in your deployment environment variables to match your Firebase project ID and redeploy.`,
+      500
+    );
+  }
+  const expectedIssuer = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+  if (payload.iss !== expectedIssuer) {
+    throw new TokenVerifyError(
+      `Server Firebase project ID mismatch (expected issuer "${expectedIssuer}", got "${payload.iss || 'unknown'}").`,
+      500
+    );
+  }
+  if (typeof payload.sub !== 'string' || !payload.sub || payload.sub.length > 128) {
+    throw new TokenVerifyError('Invalid or expired authentication token (missing subject)', 401);
+  }
+
+  let certs = await fetchGooglePublicCerts(false);
+  let certPem = certs[header.kid];
+  if (!certPem) {
+    certs = await fetchGooglePublicCerts(true);
+    certPem = certs[header.kid];
+  }
+  if (!certPem) {
+    throw new TokenVerifyError(
+      'Invalid or expired authentication token (unknown signing key)',
+      401
+    );
+  }
+
+  const sigPadded = signatureB64.replace(/-/g, '+').replace(/_/g, '/');
+  const signatureBuf = Buffer.from(sigPadded, 'base64');
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  const validSig = verifier.verify(certPem, signatureBuf);
+  if (!validSig) {
+    throw new TokenVerifyError('Invalid or expired authentication token (invalid signature)', 401);
+  }
+
+  return {
+    uid: payload.sub,
+    email: payload.email || null,
+    emailVerified: Boolean(payload.email_verified),
+  };
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
@@ -120,13 +233,7 @@ async function verifyBearerUser(req: IncomingMessage): Promise<VerifiedUser | nu
   if (!header || !header.startsWith('Bearer ')) return null;
   const token = header.slice(7).trim();
   if (!token) return null;
-  const verify = await getVerifyIdToken();
-  const decoded = await verify(token);
-  return {
-    uid: decoded.uid,
-    email: decoded.email || null,
-    emailVerified: Boolean(decoded.email_verified),
-  };
+  return verifyFirebaseIdToken(token);
 }
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -156,41 +263,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     try {
       user = await verifyBearerUser(req);
     } catch (err) {
-      if (err && typeof err === 'object' && 'isConfigError' in err) {
-        sendJson(res, 500, { error: 'Server Firebase project configuration is missing' });
+      if (err instanceof TokenVerifyError) {
+        sendJson(res, err.statusCode, { error: err.message });
         return;
       }
-      const errCode =
-        err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
       const errMsg = err instanceof Error ? err.message : String(err);
-      console.warn('verifyIdToken failed:', errCode, errMsg);
-
-      if (errMsg.includes('incorrect "aud"') || errMsg.includes('incorrect "iss"')) {
-        sendJson(res, 500, {
-          error: `Server Firebase project ID mismatch (configured: "${FIREBASE_PROJECT_ID || 'unset'}"). Set FIREBASE_PROJECT_ID in your deployment environment variables to match your Firebase project ID and redeploy.`,
-        });
-        return;
-      }
-      if (
-        errCode === 'auth/id-token-expired' ||
-        errMsg.toLowerCase().includes('expired')
-      ) {
-        sendJson(res, 401, {
-          error: 'Authentication session expired. Please refresh the page or sign in again.',
-        });
-        return;
-      }
-      if (
-        errMsg.includes('Error fetching public keys') ||
-        errMsg.includes('ENOTFOUND') ||
-        errMsg.includes('ETIMEDOUT')
-      ) {
-        sendJson(res, 503, {
-          error: 'Unable to reach Google authentication servers to verify your session. Please try again.',
-        });
-        return;
-      }
-      sendJson(res, 401, { error: 'Invalid or expired authentication token' });
+      console.warn('verifyFirebaseIdToken unexpected error:', errMsg);
+      sendJson(res, 401, { error: `Authentication verification failed: ${errMsg}` });
       return;
     }
     if (!user) {
