@@ -1,0 +1,8 @@
+{
+  "name": "ExamDesk",
+  "description": "Private monochrome online examination management platform with role-based admin and student portals, bulk Excel/CSV question banking, server-validated timed exams, and integrity monitoring.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,419 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized administrator identity record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UsernameDirectoryEntry": {
+      "title": "UsernameDirectoryEntry",
+      "description": "Non-PII username to internal auth alias lookup entry.",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-z0-9_.-]+$" },
+        "authEmail": { "type": "string", "maxLength": 200 },
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["username", "authEmail", "studentUid", "profileId", "status", "updatedAt"]
+    },
+    "StudentAccount": {
+      "title": "StudentAccount",
+      "description": "Private student account record managed by administrator.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-z0-9_.-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "contactEmail": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "group": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["active", "inactive", "superseded"] },
+        "mustChangePassword": { "type": "boolean" },
+        "totalAttempts": { "type": "number" },
+        "averageScore": { "type": "number" },
+        "bestScore": { "type": "number" },
+        "lastLoginAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "profileId",
+        "username",
+        "displayName",
+        "status",
+        "mustChangePassword",
+        "totalAttempts",
+        "averageScore",
+        "bestScore",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "QuestionBankItem": {
+      "title": "QuestionBankItem",
+      "description": "Question content stored separately from answer keys.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "questionText": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "questionType": { "type": "string", "enum": ["single_choice", "multiple_select", "true_false"] },
+        "options": { "type": "array" },
+        "marks": { "type": "number" },
+        "negativeMarks": { "type": "number" },
+        "difficulty": { "type": "string", "enum": ["Easy", "Medium", "Hard"] },
+        "topic": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 120 },
+        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "questionText",
+        "questionType",
+        "options",
+        "marks",
+        "negativeMarks",
+        "difficulty",
+        "topic",
+        "category",
+        "imageUrl",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "QuestionKey": {
+      "title": "QuestionKey",
+      "description": "Protected answer key and explanation for a question.",
+      "type": "object",
+      "properties": {
+        "questionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "correctOptions": { "type": "array" },
+        "explanation": { "type": "string", "maxLength": 4000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["questionId", "correctOptions", "explanation", "updatedAt"]
+    },
+    "ExamTest": {
+      "title": "ExamTest",
+      "description": "Examination configuration, scheduling, and rules.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "category": { "type": "string", "maxLength": 120 },
+        "instructions": { "type": "string", "maxLength": 6000 },
+        "durationMinutes": { "type": "number" },
+        "maxMarks": { "type": "number" },
+        "passingPercentage": { "type": "number" },
+        "startTimeIso": { "type": "string", "maxLength": 64 },
+        "endTimeIso": { "type": "string", "maxLength": 64 },
+        "maxAttempts": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "scheduled", "published", "active", "completed", "archived"] },
+        "assignmentMode": { "type": "string", "enum": ["all", "group", "students"] },
+        "assignedGroup": { "type": "string", "maxLength": 80 },
+        "assignedStudentProfileIds": { "type": "array" },
+        "questionIds": { "type": "array" },
+        "questionCount": { "type": "number" },
+        "requireAccessCode": { "type": "boolean" },
+        "accessCodeHash": { "type": "string", "maxLength": 128 },
+        "questionSettings": { "type": "object" },
+        "markingSettings": { "type": "object" },
+        "resultSettings": { "type": "object" },
+        "securitySettings": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "title",
+        "description",
+        "category",
+        "instructions",
+        "durationMinutes",
+        "maxMarks",
+        "passingPercentage",
+        "startTimeIso",
+        "endTimeIso",
+        "maxAttempts",
+        "status",
+        "assignmentMode",
+        "assignedGroup",
+        "assignedStudentProfileIds",
+        "questionIds",
+        "questionCount",
+        "requireAccessCode",
+        "accessCodeHash",
+        "questionSettings",
+        "markingSettings",
+        "resultSettings",
+        "securitySettings",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ExamTestQuestion": {
+      "title": "ExamTestQuestion",
+      "description": "Sanitized question snapshot inside a test (no answer keys).",
+      "type": "object",
+      "properties": {
+        "questionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderIndex": { "type": "number" },
+        "questionText": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "questionType": { "type": "string", "enum": ["single_choice", "multiple_select", "true_false"] },
+        "options": { "type": "array" },
+        "marks": { "type": "number" },
+        "negativeMarks": { "type": "number" },
+        "difficulty": { "type": "string", "enum": ["Easy", "Medium", "Hard"] },
+        "topic": { "type": "string", "maxLength": 120 },
+        "imageUrl": { "type": "string", "maxLength": 1000 }
+      },
+      "required": [
+        "questionId",
+        "orderIndex",
+        "questionText",
+        "questionType",
+        "options",
+        "marks",
+        "negativeMarks",
+        "difficulty",
+        "topic",
+        "imageUrl"
+      ]
+    },
+    "ExamTestPrivateConfig": {
+      "title": "ExamTestPrivateConfig",
+      "description": "Admin-only answer key bundle and access code for a test.",
+      "type": "object",
+      "properties": {
+        "testId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "accessCode": { "type": "string", "maxLength": 64 },
+        "keys": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["testId", "accessCode", "keys", "updatedAt"]
+    },
+    "ExamAttempt": {
+      "title": "ExamAttempt",
+      "description": "Student examination attempt with live autosave and violation logs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "testId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "testTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentProfileId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentUsername": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "studentGroup": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["in_progress", "submitted", "auto_submitted", "evaluated"] },
+        "questionOrder": { "type": "array" },
+        "optionOrderMap": { "type": "object" },
+        "answers": { "type": "object" },
+        "markedForReview": { "type": "array" },
+        "visitedQuestions": { "type": "array" },
+        "violations": { "type": "array" },
+        "violationCount": { "type": "number" },
+        "submissionReason": { "type": "string", "enum": ["", "MANUAL", "TIME_EXPIRED", "EXCESSIVE_FULLSCREEN_OR_TAB_VIOLATIONS"] },
+        "expiresAtMs": { "type": "number" },
+        "timerSignature": { "type": "string", "maxLength": 256 },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "testId",
+        "testTitle",
+        "studentUid",
+        "studentProfileId",
+        "studentUsername",
+        "studentName",
+        "studentGroup",
+        "status",
+        "questionOrder",
+        "optionOrderMap",
+        "answers",
+        "markedForReview",
+        "visitedQuestions",
+        "violations",
+        "violationCount",
+        "submissionReason",
+        "expiresAtMs",
+        "timerSignature",
+        "startedAt",
+        "updatedAt"
+      ]
+    },
+    "ExamResult": {
+      "title": "ExamResult",
+      "description": "Official evaluated result record for a student attempt.",
+      "type": "object",
+      "properties": {
+        "attemptId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "testId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "testTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "testCategory": { "type": "string", "maxLength": 120 },
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentProfileId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentUsername": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "studentGroup": { "type": "string", "maxLength": 80 },
+        "totalMarks": { "type": "number" },
+        "obtainedMarks": { "type": "number" },
+        "percentage": { "type": "number" },
+        "passed": { "type": "boolean" },
+        "correctCount": { "type": "number" },
+        "incorrectCount": { "type": "number" },
+        "unansweredCount": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "timeTakenSeconds": { "type": "number" },
+        "submissionReason": { "type": "string", "maxLength": 80 },
+        "violationCount": { "type": "number" },
+        "questionBreakdown": { "type": "array" },
+        "released": { "type": "boolean" },
+        "releaseAtIso": { "type": "string", "maxLength": 64 },
+        "showLeaderboard": { "type": "boolean" },
+        "leaderboardPublished": { "type": "boolean" },
+        "showCorrectAnswers": { "type": "boolean" },
+        "showExplanations": { "type": "boolean" },
+        "evaluatedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "attemptId",
+        "testId",
+        "testTitle",
+        "testCategory",
+        "studentUid",
+        "studentProfileId",
+        "studentUsername",
+        "studentName",
+        "studentGroup",
+        "totalMarks",
+        "obtainedMarks",
+        "percentage",
+        "passed",
+        "correctCount",
+        "incorrectCount",
+        "unansweredCount",
+        "accuracy",
+        "timeTakenSeconds",
+        "submissionReason",
+        "violationCount",
+        "questionBreakdown",
+        "released",
+        "releaseAtIso",
+        "showLeaderboard",
+        "leaderboardPublished",
+        "showCorrectAnswers",
+        "showExplanations",
+        "evaluatedAt",
+        "createdAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable security and operational audit log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorLabel": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "actorRole": { "type": "string", "enum": ["admin", "student", "system"] },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetType": { "type": "string", "maxLength": 60 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "actorLabel", "actorRole", "action", "targetType", "targetId", "details", "createdAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Global ExamDesk platform configuration.",
+      "type": "object",
+      "properties": {
+        "institutionName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "supportContact": { "type": "string", "maxLength": 200 },
+        "defaultDurationMinutes": { "type": "number" },
+        "defaultMaxViolations": { "type": "number" },
+        "allowStudentLeaderboard": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "institutionName",
+        "supportContact",
+        "defaultDurationMinutes",
+        "defaultMaxViolations",
+        "allowStudentLeaderboard",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Administrator role registry."
+    },
+    "/usernameDirectory/{username}": {
+      "schema": { "$ref": "#/entities/UsernameDirectoryEntry" },
+      "description": "Non-PII username to auth email mapping for student login."
+    },
+    "/students/{uid}": {
+      "schema": { "$ref": "#/entities/StudentAccount" },
+      "description": "Student account records keyed by Firebase Auth UID."
+    },
+    "/questionBank/{questionId}": {
+      "schema": { "$ref": "#/entities/QuestionBankItem" },
+      "description": "Admin-managed question bank items without answer keys."
+    },
+    "/questionKeys/{questionId}": {
+      "schema": { "$ref": "#/entities/QuestionKey" },
+      "description": "Admin-only answer keys and explanations."
+    },
+    "/tests/{testId}": {
+      "schema": { "$ref": "#/entities/ExamTest" },
+      "description": "Examination configurations and schedules."
+    },
+    "/tests/{testId}/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/ExamTestQuestion" },
+      "description": "Sanitized questions published for a specific examination."
+    },
+    "/tests/{testId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/ExamTestPrivateConfig" },
+      "description": "Admin-only answer key bundle and access code per test."
+    },
+    "/attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/ExamAttempt" },
+      "description": "Student exam attempts with autosaved answers and violations."
+    },
+    "/results/{attemptId}": {
+      "schema": { "$ref": "#/entities/ExamResult" },
+      "description": "Evaluated official results and leaderboard records."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable operational and exam integrity audit logs."
+    },
+    "/settings/{docId}": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Global ExamDesk configuration document."
+    }
+  }
+}
