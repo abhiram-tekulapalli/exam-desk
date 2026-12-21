@@ -31,8 +31,12 @@ interface FirebaseAppletConfig {
   firestoreDatabaseId?: string;
 }
 
+function cleanEnv(value: string | undefined): string {
+  return (value || '').trim().replace(/^['"]|['"]$/g, '');
+}
+
 let firebaseProjectId =
-  process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '';
+  cleanEnv(process.env.FIREBASE_PROJECT_ID) || cleanEnv(process.env.VITE_FIREBASE_PROJECT_ID) || '';
 if (!firebaseProjectId) {
   const candidates = [
     path.resolve(process.cwd(), 'firebase-applet-config.json'),
@@ -131,7 +135,34 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
       emailVerified: Boolean(decoded.email_verified),
     };
     next();
-  } catch {
+  } catch (err) {
+    const errCode =
+      err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+    const errMsg = err instanceof Error ? err.message : String(err);
+    console.warn('verifyIdToken failed:', errCode, errMsg);
+
+    if (errMsg.includes('incorrect "aud"') || errMsg.includes('incorrect "iss"')) {
+      res.status(500).json({
+        error: `Server Firebase project ID mismatch (configured: "${firebaseProjectId || 'unset'}"). Verify FIREBASE_PROJECT_ID matches your Firebase project ID.`,
+      });
+      return;
+    }
+    if (errCode === 'auth/id-token-expired' || errMsg.toLowerCase().includes('expired')) {
+      res.status(401).json({
+        error: 'Authentication session expired. Please refresh the page or sign in again.',
+      });
+      return;
+    }
+    if (
+      errMsg.includes('Error fetching public keys') ||
+      errMsg.includes('ENOTFOUND') ||
+      errMsg.includes('ETIMEDOUT')
+    ) {
+      res.status(503).json({
+        error: 'Unable to reach Google authentication servers to verify your session. Please try again.',
+      });
+      return;
+    }
     res.status(401).json({ error: 'Invalid or expired authentication token' });
   }
 }

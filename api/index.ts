@@ -1,15 +1,19 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
+function cleanEnv(value: string | undefined): string {
+  return (value || '').trim().replace(/^['"]|['"]$/g, '');
+}
+
 const PRIMARY_ADMIN_EMAIL = 'abhiramtekulapalli@gmail.com';
-const SIGNING_SECRET_CONFIGURED = Boolean(process.env.EXAMDESK_SIGNING_SECRET);
+const SIGNING_SECRET_CONFIGURED = Boolean(cleanEnv(process.env.EXAMDESK_SIGNING_SECRET));
 const SIGNING_SECRET =
-  process.env.EXAMDESK_SIGNING_SECRET || crypto.randomBytes(32).toString('hex');
+  cleanEnv(process.env.EXAMDESK_SIGNING_SECRET) || crypto.randomBytes(32).toString('hex');
 const FIREBASE_PROJECT_ID =
-  process.env.FIREBASE_PROJECT_ID ||
-  process.env.VITE_FIREBASE_PROJECT_ID ||
-  process.env.GCLOUD_PROJECT ||
-  process.env.GOOGLE_CLOUD_PROJECT ||
+  cleanEnv(process.env.FIREBASE_PROJECT_ID) ||
+  cleanEnv(process.env.VITE_FIREBASE_PROJECT_ID) ||
+  cleanEnv(process.env.GCLOUD_PROJECT) ||
+  cleanEnv(process.env.GOOGLE_CLOUD_PROJECT) ||
   '';
 
 interface VerifiedUser {
@@ -154,6 +158,36 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     } catch (err) {
       if (err && typeof err === 'object' && 'isConfigError' in err) {
         sendJson(res, 500, { error: 'Server Firebase project configuration is missing' });
+        return;
+      }
+      const errCode =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.warn('verifyIdToken failed:', errCode, errMsg);
+
+      if (errMsg.includes('incorrect "aud"') || errMsg.includes('incorrect "iss"')) {
+        sendJson(res, 500, {
+          error: `Server Firebase project ID mismatch (configured: "${FIREBASE_PROJECT_ID || 'unset'}"). Set FIREBASE_PROJECT_ID in your deployment environment variables to match your Firebase project ID and redeploy.`,
+        });
+        return;
+      }
+      if (
+        errCode === 'auth/id-token-expired' ||
+        errMsg.toLowerCase().includes('expired')
+      ) {
+        sendJson(res, 401, {
+          error: 'Authentication session expired. Please refresh the page or sign in again.',
+        });
+        return;
+      }
+      if (
+        errMsg.includes('Error fetching public keys') ||
+        errMsg.includes('ENOTFOUND') ||
+        errMsg.includes('ETIMEDOUT')
+      ) {
+        sendJson(res, 503, {
+          error: 'Unable to reach Google authentication servers to verify your session. Please try again.',
+        });
         return;
       }
       sendJson(res, 401, { error: 'Invalid or expired authentication token' });

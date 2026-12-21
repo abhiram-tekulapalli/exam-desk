@@ -1,11 +1,13 @@
 import { auth } from './firebase';
 
-export async function apiRequest<T>(
+async function executeRequest(
   url: string,
-  options: { method?: 'GET' | 'POST'; body?: unknown } = {}
-): Promise<T> {
+  method: 'GET' | 'POST',
+  body: unknown,
+  forceRefreshToken: boolean
+): Promise<Response> {
   const user = auth.currentUser;
-  const token = user ? await user.getIdToken() : '';
+  const token = user ? await user.getIdToken(forceRefreshToken) : '';
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -14,11 +16,23 @@ export async function apiRequest<T>(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(url, {
-    method: options.method || 'GET',
+  return fetch(url, {
+    method,
     headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
   });
+}
+
+export async function apiRequest<T>(
+  url: string,
+  options: { method?: 'GET' | 'POST'; body?: unknown } = {}
+): Promise<T> {
+  const method = options.method || 'GET';
+  let res = await executeRequest(url, method, options.body, false);
+
+  if (res.status === 401 && auth.currentUser) {
+    res = await executeRequest(url, method, options.body, true);
+  }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
