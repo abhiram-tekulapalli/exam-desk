@@ -74,14 +74,36 @@ export function formatDurationSeconds(seconds: number): string {
 
 export function formatTimestamp(value: unknown): string {
   if (!value) return '—';
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? '—' : value.toLocaleString();
+  }
+  if (typeof value === 'number') {
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString();
+  }
   if (typeof value === 'string') {
     const d = new Date(value);
     return Number.isNaN(d.getTime()) ? value : d.toLocaleString();
   }
-  if (typeof value === 'object' && value !== null && 'toDate' in value) {
-    const fn = (value as { toDate?: () => Date }).toDate;
-    if (typeof fn === 'function') {
-      return fn().toLocaleString();
+  if (typeof value === 'object' && value !== null) {
+    if ('toDate' in value && typeof (value as { toDate?: unknown }).toDate === 'function') {
+      try {
+        return (value as { toDate: () => Date }).toDate().toLocaleString();
+      } catch {
+        return '—';
+      }
+    }
+    if ('toMillis' in value && typeof (value as { toMillis?: unknown }).toMillis === 'function') {
+      try {
+        return new Date((value as { toMillis: () => number }).toMillis()).toLocaleString();
+      } catch {
+        return '—';
+      }
+    }
+    if ('seconds' in value && typeof (value as { seconds?: unknown }).seconds === 'number') {
+      const secs = (value as { seconds: number }).seconds;
+      const d = new Date(secs * 1000);
+      return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString();
     }
   }
   return '—';
