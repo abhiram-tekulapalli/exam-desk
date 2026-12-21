@@ -4,11 +4,6 @@
   "outputDirectory": "dist",
   "cleanUrls": false,
   "trailingSlash": false,
-  "functions": {
-    "api/index.ts": {
-      "includeFiles": "firebase-applet-config.json"
-    }
-  },
   "headers": [
     {
       "source": "/assets/(.*)",

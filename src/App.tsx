@@ -2,6 +2,7 @@ import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { firebaseConfig } from './lib/firebase';
 import { LoginPage } from './pages/LoginPage';
 
 const AdminLayout = lazy(() =>
@@ -131,7 +132,7 @@ function AdminVerificationGate() {
       const raw = err instanceof Error ? err.message : String(err);
       if (raw.includes('auth/too-many-requests')) {
         setStatusMsg(
-          'A verification email was already sent recently. Check your Gmail Inbox and Spam folder for an email from noreply@sanguine-ticket-f5xj8.firebaseapp.com, or wait 60 seconds before requesting another.'
+          `A verification email was already sent recently. Check your Gmail Inbox and Spam folder for an email from noreply@${firebaseConfig.authDomain || 'firebaseapp.com'}, or wait 60 seconds before requesting another.`
         );
       } else {
         setErrorMsg(raw);

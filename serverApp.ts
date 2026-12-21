@@ -31,7 +31,8 @@ interface FirebaseAppletConfig {
   firestoreDatabaseId?: string;
 }
 
-let firebaseProjectId = process.env.FIREBASE_PROJECT_ID || '';
+let firebaseProjectId =
+  process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '';
 if (!firebaseProjectId) {
   const candidates = [
     path.resolve(process.cwd(), 'firebase-applet-config.json'),
