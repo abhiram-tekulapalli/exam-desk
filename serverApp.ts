@@ -283,7 +283,7 @@ function evaluateAttemptOnServer(params: {
   const releaseAtIso = registered.resultSettings?.releaseAt || '';
   const releaseAtPassed =
     !releaseAtIso || new Date(releaseAtIso).getTime() <= Date.now();
-  const released = Boolean(registered.resultSettings?.displayResultsImmediately) && releaseAtPassed;
+  const released = Boolean(registered.resultSettings?.displayResultsImmediately);
 
   return {
     attemptId,
@@ -311,7 +311,7 @@ function evaluateAttemptOnServer(params: {
     releaseAtIso,
     showLeaderboard: Boolean(registered.resultSettings?.showLeaderboard),
     leaderboardPublished:
-      released && Boolean(registered.resultSettings?.showLeaderboard),
+      released && releaseAtPassed && Boolean(registered.resultSettings?.showLeaderboard),
     showCorrectAnswers: Boolean(registered.resultSettings?.showCorrectAnswers),
     showExplanations: Boolean(registered.resultSettings?.showExplanations),
     evaluatedAt: nowIso,
@@ -488,11 +488,23 @@ export function createApiApp(): Express {
       expiresAtMs?: number;
       timerSignature?: string;
     };
-    const attemptId = String(body?.attemptId || '');
-    const testId = String(body?.testId || '');
-    const startedAtMs = Number(body?.startedAtMs || 0);
-    const expiresAtMs = Number(body?.expiresAtMs || 0);
-    const timerSignature = String(body?.timerSignature || '');
+    const attemptId = String(body?.attemptId || '').trim();
+    const testId = String(body?.testId || '').trim();
+    const startedAtMs = Number(body?.startedAtMs);
+    const expiresAtMs = Number(body?.expiresAtMs);
+    const timerSignature = String(body?.timerSignature || '').trim();
+
+    if (
+      !attemptId ||
+      !testId ||
+      !Number.isFinite(startedAtMs) ||
+      !Number.isFinite(expiresAtMs) ||
+      startedAtMs <= 0 ||
+      expiresAtMs < startedAtMs
+    ) {
+      res.status(400).json({ error: 'Invalid timer validation payload' });
+      return;
+    }
 
     const expectedSig = signHmac(
       buildTimerTokenPayload(attemptId, testId, uid, startedAtMs, expiresAtMs)
@@ -532,8 +544,10 @@ export function createApiApp(): Express {
 
     const attemptId = String(body?.attemptId || '').trim();
     const testId = String(body?.testId || '').trim();
-    const startedAtMs = Number(body?.startedAtMs || 0);
-    const expiresAtMs = Number(body?.expiresAtMs || 0);
+    const rawStarted = Number(body?.startedAtMs);
+    const rawExpires = Number(body?.expiresAtMs);
+    const startedAtMs = Number.isFinite(rawStarted) ? rawStarted : 0;
+    const expiresAtMs = Number.isFinite(rawExpires) ? rawExpires : 0;
     const timerSignature = String(body?.timerSignature || '').trim();
 
     if (!attemptId || !testId) {
@@ -553,7 +567,7 @@ export function createApiApp(): Express {
     }
 
     const timeTakenSeconds =
-      startedAtMs > 0
+      startedAtMs > 0 && expiresAtMs >= startedAtMs
         ? Math.max(0, Math.min((expiresAtMs - startedAtMs) / 1000, (now - startedAtMs) / 1000))
         : 0;
 

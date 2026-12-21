@@ -103,6 +103,10 @@ export async function createStudentAccount(params: {
   adminUid: string;
   adminLabel: string;
 }): Promise<{ student: StudentAccount; username: string; tempPassword: string }> {
+  const cleanName = params.displayName.trim();
+  if (!cleanName) {
+    throw new Error('Student full name is required.');
+  }
   const cleanUsername = normalizeUsername(params.username);
   if (cleanUsername.length < 2) {
     throw new Error('Username must be at least 2 alphanumeric characters.');
@@ -183,9 +187,13 @@ export async function updateStudentDetails(
   adminUid: string,
   adminLabel: string
 ): Promise<void> {
+  const cleanName = updates.displayName.trim();
+  if (!cleanName) {
+    throw new Error('Student full name is required.');
+  }
   try {
     await updateDoc(doc(db, 'students', uid), {
-      displayName: updates.displayName.trim().slice(0, 120),
+      displayName: cleanName.slice(0, 120),
       contactEmail: updates.contactEmail.trim().slice(0, 200),
       phone: updates.phone.trim().slice(0, 40),
       group: updates.group.trim().slice(0, 80),
@@ -599,18 +607,22 @@ export async function saveTest(params: {
   }
 
   try {
-    const batch = writeBatch(db);
+    type BatchOp =
+      | { kind: 'set'; ref: ReturnType<typeof doc>; data: Record<string, unknown> }
+      | { kind: 'update'; ref: ReturnType<typeof doc>; data: Record<string, unknown> }
+      | { kind: 'delete'; ref: ReturnType<typeof doc> };
+
+    const ops: BatchOp[] = [];
     const testRef = doc(db, 'tests', test.id);
     if (isNew) {
-      batch.set(testRef, { ...testPayload, createdAt: serverTimestamp() });
+      ops.push({ kind: 'set', ref: testRef, data: { ...testPayload, createdAt: serverTimestamp() } });
     } else {
-      batch.update(testRef, testPayload);
-      // Remove stale questions when updating
+      ops.push({ kind: 'update', ref: testRef, data: testPayload });
       const existingQs = await getDocs(collection(db, 'tests', test.id, 'questions'));
       const keepIds = new Set(selectedQuestions.map((q) => q.id));
       existingQs.forEach((d) => {
         if (!keepIds.has(d.id)) {
-          batch.delete(d.ref);
+          ops.push({ kind: 'delete', ref: d.ref });
         }
       });
     }
@@ -628,17 +640,34 @@ export async function saveTest(params: {
         topic: q.topic,
         imageUrl: q.imageUrl || '',
       };
-      batch.set(doc(db, 'tests', test.id, 'questions', q.id), sanitizedQuestion);
+      ops.push({
+        kind: 'set',
+        ref: doc(db, 'tests', test.id, 'questions', q.id),
+        data: sanitizedQuestion as unknown as Record<string, unknown>,
+      });
     });
 
-    batch.set(doc(db, 'tests', test.id, 'private', 'answerKeys'), {
-      testId: test.id,
-      accessCode: cleanCode,
-      keys: keysBundle,
-      updatedAt: serverTimestamp(),
+    ops.push({
+      kind: 'set',
+      ref: doc(db, 'tests', test.id, 'private', 'answerKeys'),
+      data: {
+        testId: test.id,
+        accessCode: cleanCode,
+        keys: keysBundle,
+        updatedAt: serverTimestamp(),
+      },
     });
 
-    await batch.commit();
+    const CHUNK_OPS = 400;
+    for (let i = 0; i < ops.length; i += CHUNK_OPS) {
+      const batch = writeBatch(db);
+      for (const op of ops.slice(i, i + CHUNK_OPS)) {
+        if (op.kind === 'set') batch.set(op.ref, op.data);
+        else if (op.kind === 'update') batch.update(op.ref, op.data);
+        else batch.delete(op.ref);
+      }
+      await batch.commit();
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `tests/${test.id}`);
   }
@@ -751,12 +780,20 @@ export async function deleteTest(
   adminLabel: string
 ): Promise<void> {
   try {
-    const batch = writeBatch(db);
     const qs = await getDocs(collection(db, 'tests', test.id, 'questions'));
-    qs.forEach((d) => batch.delete(d.ref));
-    batch.delete(doc(db, 'tests', test.id, 'private', 'answerKeys'));
-    batch.delete(doc(db, 'tests', test.id));
-    await batch.commit();
+    const deleteRefs = [
+      ...qs.docs.map((d) => d.ref),
+      doc(db, 'tests', test.id, 'private', 'answerKeys'),
+      doc(db, 'tests', test.id),
+    ];
+    const CHUNK_OPS = 400;
+    for (let i = 0; i < deleteRefs.length; i += CHUNK_OPS) {
+      const batch = writeBatch(db);
+      for (const refItem of deleteRefs.slice(i, i + CHUNK_OPS)) {
+        batch.delete(refItem);
+      }
+      await batch.commit();
+    }
     await writeAuditLog({
       actorUid: adminUid,
       actorLabel: adminLabel,
@@ -773,15 +810,19 @@ export async function deleteTest(
 
 // --- ATTEMPTS & RESULTS ---
 
-export async function fetchAttemptsForStudent(studentUid: string): Promise<ExamAttempt[]> {
+export async function fetchAttemptsForStudent(
+  studentUid: string,
+  studentProfileId?: string
+): Promise<ExamAttempt[]> {
   try {
-    const snap = await getDocs(
-      query(
-        collection(db, 'attempts'),
-        where('studentUid', '==', studentUid),
-        limit(100)
-      )
-    );
+    const q = studentProfileId
+      ? query(
+          collection(db, 'attempts'),
+          where('studentProfileId', '==', studentProfileId),
+          limit(100)
+        )
+      : query(collection(db, 'attempts'), where('studentUid', '==', studentUid), limit(100));
+    const snap = await getDocs(q);
     return snap.docs.map((d) => d.data() as ExamAttempt);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'attempts');
@@ -799,15 +840,34 @@ export async function fetchAllAttempts(max = 200): Promise<ExamAttempt[]> {
   }
 }
 
-export async function fetchResultsForStudent(studentUid: string): Promise<ExamResult[]> {
+export async function fetchPendingAttempts(max = 200): Promise<ExamAttempt[]> {
   try {
     const snap = await getDocs(
       query(
-        collection(db, 'results'),
-        where('studentUid', '==', studentUid),
-        limit(100)
+        collection(db, 'attempts'),
+        where('status', 'in', ['submitted', 'auto_submitted']),
+        limit(max)
       )
     );
+    return snap.docs.map((d) => d.data() as ExamAttempt);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'attempts');
+  }
+}
+
+export async function fetchResultsForStudent(
+  studentUid: string,
+  studentProfileId?: string
+): Promise<ExamResult[]> {
+  try {
+    const q = studentProfileId
+      ? query(
+          collection(db, 'results'),
+          where('studentProfileId', '==', studentProfileId),
+          limit(100)
+        )
+      : query(collection(db, 'results'), where('studentUid', '==', studentUid), limit(100));
+    const snap = await getDocs(q);
     return snap.docs.map((d) => d.data() as ExamResult);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'results');
@@ -952,14 +1012,23 @@ export async function evaluateAttemptAsAdmin(
   const passed = pct >= (test.markingSettings?.passingPercentage ?? test.passingPercentage ?? 40);
 
   const startedMs =
-    attempt.startedAt && typeof (attempt.startedAt as { toMillis?: () => number }).toMillis === 'function'
-      ? (attempt.startedAt as { toMillis: () => number }).toMillis()
-      : Date.now();
+    typeof attempt.startedAtMs === 'number' && attempt.startedAtMs > 0
+      ? attempt.startedAtMs
+      : attempt.startedAt &&
+          typeof (attempt.startedAt as { toMillis?: () => number }).toMillis === 'function'
+        ? (attempt.startedAt as { toMillis: () => number }).toMillis()
+        : Date.now();
   const submittedMs =
-    attempt.submittedAt && typeof (attempt.submittedAt as { toMillis?: () => number }).toMillis === 'function'
+    attempt.submittedAt &&
+    typeof (attempt.submittedAt as { toMillis?: () => number }).toMillis === 'function'
       ? (attempt.submittedAt as { toMillis: () => number }).toMillis()
-      : Date.now();
-  const timeTakenSeconds = Math.max(0, Math.round((submittedMs - startedMs) / 1000));
+      : attempt.expiresAtMs > startedMs
+        ? Math.min(Date.now(), attempt.expiresAtMs)
+        : Date.now();
+  const rawSeconds = Math.max(0, Math.round((submittedMs - startedMs) / 1000));
+  const maxDurationSeconds = Math.max(0, Math.round((Number(test.durationMinutes) || 0) * 60));
+  const timeTakenSeconds =
+    maxDurationSeconds > 0 ? Math.min(maxDurationSeconds, rawSeconds) : rawSeconds;
 
   const resultPayload: ExamResult = {
     attemptId: attempt.id,
@@ -1004,20 +1073,41 @@ export async function evaluateAttemptAsAdmin(
     });
     await batch.commit();
 
-    // Recompute student's aggregate stats from results
+    // Recompute student's aggregate stats from results using studentProfileId so history survives password resets
+    const profileId = attempt.studentProfileId || '';
     const studentResultsSnap = await getDocs(
-      query(collection(db, 'results'), where('studentUid', '==', attempt.studentUid), limit(100))
+      profileId
+        ? query(collection(db, 'results'), where('studentProfileId', '==', profileId), limit(100))
+        : query(collection(db, 'results'), where('studentUid', '==', attempt.studentUid), limit(100))
     );
     const scores = studentResultsSnap.docs.map((d) => (d.data() as ExamResult).percentage);
     if (scores.length > 0) {
       const avg = Number((scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(2));
       const best = Number(Math.max(...scores).toFixed(2));
-      await updateDoc(doc(db, 'students', attempt.studentUid), {
-        totalAttempts: scores.length,
-        averageScore: avg,
-        bestScore: best,
-        updatedAt: serverTimestamp(),
-      });
+      if (profileId) {
+        const studentDocsSnap = await getDocs(
+          query(collection(db, 'students'), where('profileId', '==', profileId), limit(10))
+        );
+        const activeDocs = studentDocsSnap.docs.filter(
+          (d) => (d.data() as StudentAccount).status !== 'superseded'
+        );
+        const targetDocs = activeDocs.length > 0 ? activeDocs : studentDocsSnap.docs;
+        for (const sDoc of targetDocs) {
+          await updateDoc(sDoc.ref, {
+            totalAttempts: scores.length,
+            averageScore: avg,
+            bestScore: best,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } else {
+        await updateDoc(doc(db, 'students', attempt.studentUid), {
+          totalAttempts: scores.length,
+          averageScore: avg,
+          bestScore: best,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
     }
 
     await writeAuditLog({
@@ -1040,6 +1130,7 @@ export async function updateResultVisibility(
   attemptId: string,
   updates: {
     released?: boolean;
+    releaseAtIso?: string;
     showLeaderboard?: boolean;
     leaderboardPublished?: boolean;
     showCorrectAnswers?: boolean;

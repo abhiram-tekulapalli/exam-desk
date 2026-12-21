@@ -20,6 +20,7 @@ import {
   fetchAllResults,
   fetchAllTests,
   fetchAuditLogs,
+  fetchPendingAttempts,
   fetchStudents,
 } from '../../services/firestoreService';
 import type { AuditLog, ExamAttempt, ExamResult, ExamTest, StudentAccount } from '../../types/exam';
@@ -29,26 +30,33 @@ export function AdminOverview() {
   const [students, setStudents] = useState<StudentAccount[]>([]);
   const [tests, setTests] = useState<ExamTest[]>([]);
   const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
+  const [pendingAttempts, setPendingAttempts] = useState<ExamAttempt[]>([]);
   const [results, setResults] = useState<ExamResult[]>([]);
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [evaluating, setEvaluating] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadData = async () => {
     setLoading(true);
+    setErrorMsg(null);
     try {
-      const [s, t, a, r, l] = await Promise.all([
+      const [s, t, a, pending, r, l] = await Promise.all([
         fetchStudents(300),
         fetchAllTests(100),
         fetchAllAttempts(200),
+        fetchPendingAttempts(200),
         fetchAllResults(300),
         fetchAuditLogs(20),
       ]);
       setStudents(s);
       setTests(t);
       setAttempts(a);
+      setPendingAttempts(pending);
       setResults(r);
       setLogs(l);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load dashboard overview.');
     } finally {
       setLoading(false);
     }
@@ -58,19 +66,17 @@ export function AdminOverview() {
     void loadData();
   }, []);
 
-  const pendingAttempts = useMemo(
-    () => attempts.filter((a) => a.status === 'submitted' || a.status === 'auto_submitted'),
-    [attempts]
-  );
-
   const handleEvaluatePending = async () => {
     if (!firebaseUser || pendingAttempts.length === 0) return;
     setEvaluating(true);
+    setErrorMsg(null);
     try {
       for (const att of pendingAttempts) {
         await evaluateAttemptAsAdmin(att, firebaseUser.uid, firebaseUser.email || 'admin');
       }
       await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to evaluate pending attempts.');
     } finally {
       setEvaluating(false);
     }
@@ -192,6 +198,19 @@ export function AdminOverview() {
           <span>Refresh</span>
         </button>
       </div>
+
+      {errorMsg && (
+        <div className="border border-neutral-950 bg-neutral-50 px-4 py-3 text-xs text-neutral-950 flex items-center justify-between gap-4">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="underline shrink-0 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {pendingAttempts.length > 0 && (
         <div className="border border-neutral-950 bg-neutral-50 p-4 flex flex-wrap items-center justify-between gap-4">

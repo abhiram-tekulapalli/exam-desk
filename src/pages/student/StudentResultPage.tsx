@@ -17,21 +17,23 @@ export function StudentResultPage() {
   const [detailResult, setDetailResult] = useState<ExamResult | null>(null);
   const [detailAttempt, setDetailAttempt] = useState<ExamAttempt | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!firebaseUser) return;
     const load = async () => {
       setLoading(true);
+      setError(null);
       try {
         if (attemptId) {
           const [resSnap, attSnap] = await Promise.all([
-            getDoc(doc(db, 'results', attemptId)),
-            getDoc(doc(db, 'attempts', attemptId)),
+            getDoc(doc(db, 'results', attemptId)).catch(() => null),
+            getDoc(doc(db, 'attempts', attemptId)).catch(() => null),
           ]);
-          if (attSnap.exists()) {
+          if (attSnap && attSnap.exists()) {
             setDetailAttempt(attSnap.data() as ExamAttempt);
           }
-          if (resSnap.exists()) {
+          if (resSnap && resSnap.exists()) {
             setDetailResult(resSnap.data() as ExamResult);
           } else {
             // Check active server-side evaluation cache
@@ -48,21 +50,49 @@ export function StudentResultPage() {
           }
         } else {
           const [r, a] = await Promise.all([
-            fetchResultsForStudent(firebaseUser.uid),
-            fetchAttemptsForStudent(firebaseUser.uid),
+            fetchResultsForStudent(firebaseUser.uid, studentProfile?.profileId),
+            fetchAttemptsForStudent(firebaseUser.uid, studentProfile?.profileId),
           ]);
+          const toMs = (val: unknown): number => {
+            if (!val) return 0;
+            if (typeof (val as { toMillis?: () => number }).toMillis === 'function') {
+              return (val as { toMillis: () => number }).toMillis();
+            }
+            if (typeof val === 'string' || typeof val === 'number') {
+              const t = new Date(val).getTime();
+              return Number.isFinite(t) ? t : 0;
+            }
+            return 0;
+          };
+          r.sort(
+            (x, y) =>
+              toMs(y.evaluatedAt || y.createdAt) - toMs(x.evaluatedAt || x.createdAt)
+          );
           setResults(r);
           setAttempts(a);
         }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load results.');
       } finally {
         setLoading(false);
       }
     };
     void load();
-  }, [attemptId, firebaseUser]);
+  }, [attemptId, firebaseUser, studentProfile?.profileId]);
 
   if (loading) {
     return <div className="py-12 text-center text-xs text-neutral-500">Loading scorecard...</div>;
+  }
+
+  if (error) {
+    return (
+      <div className="max-w-2xl mx-auto border border-neutral-950 bg-neutral-50 p-6 text-xs text-neutral-950 space-y-3">
+        <p>{error}</p>
+        <Link to="/student" className="inline-block underline font-medium">
+          Return to Dashboard
+        </Link>
+      </div>
+    );
   }
 
   // --- DETAIL VIEW FOR A SPECIFIC ATTEMPT ---

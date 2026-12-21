@@ -230,6 +230,7 @@
         "violations": { "type": "array" },
         "violationCount": { "type": "number" },
         "submissionReason": { "type": "string", "enum": ["", "MANUAL", "TIME_EXPIRED", "EXCESSIVE_FULLSCREEN_OR_TAB_VIOLATIONS"] },
+        "startedAtMs": { "type": "number" },
         "expiresAtMs": { "type": "number" },
         "timerSignature": { "type": "string", "maxLength": 256 },
         "startedAt": { "type": "string", "format": "date-time" },

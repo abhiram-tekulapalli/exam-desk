@@ -126,7 +126,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const pending = await apiRequest<{ items: ExamResult[] }>('/api/admin/pending-evaluations');
       if (pending.items && pending.items.length > 0) {
         const committedIds: string[] = [];
-        const touchedStudentUids = new Set<string>();
+        const touchedProfiles = new Map<string, string>();
         for (const item of pending.items) {
           try {
             await setDoc(doc(db, 'results', item.attemptId), {
@@ -139,26 +139,51 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               updatedAt: serverTimestamp(),
             });
             committedIds.push(item.attemptId);
-            if (item.studentUid) touchedStudentUids.add(item.studentUid);
+            if (item.studentProfileId) {
+              touchedProfiles.set(item.studentProfileId, item.studentUid || '');
+            } else if (item.studentUid) {
+              touchedProfiles.set(`uid:${item.studentUid}`, item.studentUid);
+            }
           } catch (err) {
             console.error('Failed committing pending result:', err);
           }
         }
-        for (const sUid of touchedStudentUids) {
+        for (const [key, fallbackUid] of touchedProfiles.entries()) {
           try {
+            const isFallbackUid = key.startsWith('uid:');
             const sRes = await getDocs(
-              query(collection(db, 'results'), where('studentUid', '==', sUid), limit(100))
+              isFallbackUid
+                ? query(collection(db, 'results'), where('studentUid', '==', fallbackUid), limit(100))
+                : query(collection(db, 'results'), where('studentProfileId', '==', key), limit(100))
             );
             const scores = sRes.docs.map((d) => (d.data() as ExamResult).percentage);
             if (scores.length > 0) {
               const avg = Number((scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(2));
               const best = Number(Math.max(...scores).toFixed(2));
-              await updateDoc(doc(db, 'students', sUid), {
-                totalAttempts: scores.length,
-                averageScore: avg,
-                bestScore: best,
-                updatedAt: serverTimestamp(),
-              });
+              if (!isFallbackUid) {
+                const sDocs = await getDocs(
+                  query(collection(db, 'students'), where('profileId', '==', key), limit(10))
+                );
+                const active = sDocs.docs.filter(
+                  (d) => (d.data() as StudentAccount).status !== 'superseded'
+                );
+                const targets = active.length > 0 ? active : sDocs.docs;
+                for (const td of targets) {
+                  await updateDoc(td.ref, {
+                    totalAttempts: scores.length,
+                    averageScore: avg,
+                    bestScore: best,
+                    updatedAt: serverTimestamp(),
+                  });
+                }
+              } else if (fallbackUid) {
+                await updateDoc(doc(db, 'students', fallbackUid), {
+                  totalAttempts: scores.length,
+                  averageScore: avg,
+                  bestScore: best,
+                  updatedAt: serverTimestamp(),
+                });
+              }
             }
           } catch (err) {
             console.warn('Failed updating aggregate student stats:', err);
@@ -440,12 +465,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!user || !studentProfile) {
         throw new Error('No active student session.');
       }
-      await updatePassword(user, newPassword);
+      try {
+        await updatePassword(user, newPassword);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('auth/requires-recent-login')) {
+          throw new Error('For security, please sign out and sign back in before setting your new password.');
+        }
+        throw err;
+      }
       try {
         await updateDoc(doc(db, 'students', user.uid), {
           mustChangePassword: false,
           updatedAt: serverTimestamp(),
         });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `students/${user.uid}`);
+      }
+      try {
         const logId = `pwd_${user.uid}_${Date.now()}`;
         await setDoc(doc(db, 'auditLogs', logId), {
           id: logId,
@@ -458,8 +495,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           details: `Student ${studentProfile.username} completed mandatory initial password update.`,
           createdAt: serverTimestamp(),
         });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `students/${user.uid}`);
+      } catch {
+        // Non-blocking audit log write
       }
       await resolveUserRole(user);
     },
@@ -472,22 +509,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!user || !user.email) {
         throw new Error('No authenticated user found.');
       }
-      const credential = EmailAuthProvider.credential(user.email, currentPassword);
-      await reauthenticateWithCredential(user, credential);
-      await updatePassword(user, newPassword);
+      try {
+        const credential = EmailAuthProvider.credential(user.email, currentPassword);
+        await reauthenticateWithCredential(user, credential);
+        await updatePassword(user, newPassword);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('auth/invalid-credential') || msg.includes('auth/wrong-password')) {
+          throw new Error('Current password is incorrect.');
+        }
+        if (msg.includes('auth/requires-recent-login')) {
+          throw new Error('For security, please sign out and sign back in before changing your password.');
+        }
+        if (msg.includes('auth/too-many-requests')) {
+          throw new Error('Too many failed attempts. Please wait a few minutes and try again.');
+        }
+        throw err;
+      }
       if (studentProfile) {
-        const logId = `pwd_${user.uid}_${Date.now()}`;
-        await setDoc(doc(db, 'auditLogs', logId), {
-          id: logId,
-          actorUid: user.uid,
-          actorLabel: studentProfile.username,
-          actorRole: 'student',
-          action: 'PASSWORD_CHANGED',
-          targetType: 'student',
-          targetId: user.uid,
-          details: `Student ${studentProfile.username} updated password.`,
-          createdAt: serverTimestamp(),
-        });
+        try {
+          const logId = `pwd_${user.uid}_${Date.now()}`;
+          await setDoc(doc(db, 'auditLogs', logId), {
+            id: logId,
+            actorUid: user.uid,
+            actorLabel: studentProfile.username,
+            actorRole: 'student',
+            action: 'PASSWORD_CHANGED',
+            targetType: 'student',
+            targetId: user.uid,
+            details: `Student ${studentProfile.username} updated password.`,
+            createdAt: serverTimestamp(),
+          });
+        } catch {
+          // Non-blocking audit log write
+        }
       }
     },
     [studentProfile]

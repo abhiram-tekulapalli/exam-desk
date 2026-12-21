@@ -9,12 +9,16 @@ export function AdminAuditLogs() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('all');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const load = async () => {
     setLoading(true);
+    setErrorMsg(null);
     try {
       const list = await fetchAuditLogs(200);
       setLogs(list);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load audit logs.');
     } finally {
       setLoading(false);
     }
@@ -56,6 +60,19 @@ export function AdminAuditLogs() {
           <span>Refresh</span>
         </button>
       </div>
+
+      {errorMsg && (
+        <div className="border border-neutral-950 bg-neutral-50 px-4 py-3 text-xs text-neutral-950 flex items-center justify-between gap-4">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="underline shrink-0 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[220px]">

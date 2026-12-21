@@ -4,6 +4,7 @@ import { Check, Search } from 'lucide-react';
 import { doc, getDoc } from 'firebase/firestore';
 import { useAuth } from '../../contexts/AuthContext';
 import { db } from '../../lib/firebase';
+import { isoToLocalInputValue, localInputValueToIso } from '../../lib/utils';
 import {
   fetchPlatformSettings,
   fetchQuestionsWithKeys,
@@ -84,9 +85,13 @@ export function AdminCreateTest() {
   const [qTopic, setQTopic] = useState('all');
   const [qDiff, setQDiff] = useState('all');
 
+  const [notFound, setNotFound] = useState(false);
+
   useEffect(() => {
     const load = async () => {
       setLoading(true);
+      setErrorMsg(null);
+      setNotFound(false);
       try {
         const [qList, sList, platSettings] = await Promise.all([
           fetchQuestionsWithKeys(600),
@@ -105,46 +110,51 @@ export function AdminCreateTest() {
             getDoc(doc(db, 'tests', testId)),
             fetchTestPrivateConfig(testId),
           ]);
-          if (tSnap.exists()) {
-            const t = tSnap.data() as ExamTest;
-            setTitle(t.title);
-            setDescription(t.description);
-            setCategory(t.category);
-            setInstructions(t.instructions);
-            setDurationMinutes(t.durationMinutes);
-            setPassingPercentage(t.passingPercentage);
-            setStartTimeIso(t.startTimeIso);
-            setEndTimeIso(t.endTimeIso);
-            setMaxAttempts(t.maxAttempts);
-            setStatus(t.status);
-            setAssignmentMode(t.assignmentMode);
-            setAssignedGroup(t.assignedGroup);
-            setAssignedStudentProfileIds(t.assignedStudentProfileIds || []);
-            setSelectedIds(t.questionIds || []);
-            setRandomizeQuestions(t.questionSettings.randomizeQuestions);
-            setRandomizeOptions(t.questionSettings.randomizeOptions);
-            setAllowNavigation(t.questionSettings.allowNavigation);
-            setAllowMarkForReview(t.questionSettings.allowMarkForReview);
-            setAllowAnswerChanges(t.questionSettings.allowAnswerChanges);
-            setShowQuestionPalette(t.questionSettings.showQuestionPalette);
-            setAllowUnanswered(t.questionSettings.allowUnanswered);
-            setMultipleSelectScoring(t.markingSettings.multipleSelectScoring);
-            setFloorAtZero(t.markingSettings.floorAtZero);
-            setDisplayResultsImmediately(t.resultSettings.displayResultsImmediately);
-            setReleaseAt(t.resultSettings.releaseAt || '');
-            setShowCorrectAnswers(t.resultSettings.showCorrectAnswers);
-            setShowExplanations(t.resultSettings.showExplanations);
-            setShowLeaderboard(t.resultSettings.showLeaderboard);
-            setLeaderboardAfterAllSubmitted(t.resultSettings.leaderboardAfterAllSubmitted);
-            setFullscreenRequired(t.securitySettings.fullscreenRequired);
-            setTabSwitchMonitoring(t.securitySettings.tabSwitchMonitoring);
-            setMaxViolations(t.securitySettings.maxViolations);
-            setAutoSubmitOnViolationLimit(t.securitySettings.autoSubmitOnViolationLimit);
-            setSingleActiveAttempt(t.securitySettings.singleActiveAttempt);
-            setRequireAccessCode(t.securitySettings.requireAccessCode);
-            if (priv) setAccessCode(priv.accessCode || '');
+          if (!tSnap.exists()) {
+            setNotFound(true);
+            setErrorMsg('Examination not found.');
+            return;
           }
+          const t = tSnap.data() as ExamTest;
+          setTitle(t.title);
+          setDescription(t.description);
+          setCategory(t.category);
+          setInstructions(t.instructions);
+          setDurationMinutes(t.durationMinutes);
+          setPassingPercentage(t.passingPercentage);
+          setStartTimeIso(isoToLocalInputValue(t.startTimeIso));
+          setEndTimeIso(isoToLocalInputValue(t.endTimeIso));
+          setMaxAttempts(t.maxAttempts);
+          setStatus(t.status);
+          setAssignmentMode(t.assignmentMode);
+          setAssignedGroup(t.assignedGroup);
+          setAssignedStudentProfileIds(t.assignedStudentProfileIds || []);
+          setSelectedIds(t.questionIds || []);
+          setRandomizeQuestions(t.questionSettings.randomizeQuestions);
+          setRandomizeOptions(t.questionSettings.randomizeOptions);
+          setAllowNavigation(t.questionSettings.allowNavigation);
+          setAllowMarkForReview(t.questionSettings.allowMarkForReview);
+          setAllowAnswerChanges(t.questionSettings.allowAnswerChanges);
+          setShowQuestionPalette(t.questionSettings.showQuestionPalette);
+          setAllowUnanswered(t.questionSettings.allowUnanswered);
+          setMultipleSelectScoring(t.markingSettings.multipleSelectScoring);
+          setFloorAtZero(t.markingSettings.floorAtZero);
+          setDisplayResultsImmediately(t.resultSettings.displayResultsImmediately);
+          setReleaseAt(isoToLocalInputValue(t.resultSettings.releaseAt));
+          setShowCorrectAnswers(t.resultSettings.showCorrectAnswers);
+          setShowExplanations(t.resultSettings.showExplanations);
+          setShowLeaderboard(t.resultSettings.showLeaderboard);
+          setLeaderboardAfterAllSubmitted(t.resultSettings.leaderboardAfterAllSubmitted);
+          setFullscreenRequired(t.securitySettings.fullscreenRequired);
+          setTabSwitchMonitoring(t.securitySettings.tabSwitchMonitoring);
+          setMaxViolations(t.securitySettings.maxViolations);
+          setAutoSubmitOnViolationLimit(t.securitySettings.autoSubmitOnViolationLimit);
+          setSingleActiveAttempt(t.securitySettings.singleActiveAttempt);
+          setRequireAccessCode(Boolean(t.requireAccessCode || t.securitySettings.requireAccessCode));
+          if (priv) setAccessCode(priv.accessCode || '');
         }
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to load examination builder.');
       } finally {
         setLoading(false);
       }
@@ -201,12 +211,57 @@ export function AdminCreateTest() {
     if (!firebaseUser) return;
     setErrorMsg(null);
 
-    if (!title.trim()) {
-      setErrorMsg('Examination title is required.');
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle || trimmedTitle.length > 200) {
+      setErrorMsg('Examination title must be between 1 and 200 characters.');
       return;
     }
+    if (!Number.isFinite(durationMinutes) || durationMinutes < 1 || durationMinutes > 600) {
+      setErrorMsg('Duration must be between 1 and 600 minutes.');
+      return;
+    }
+    if (!Number.isFinite(passingPercentage) || passingPercentage < 0 || passingPercentage > 100) {
+      setErrorMsg('Passing percentage must be between 0 and 100.');
+      return;
+    }
+    if (!Number.isFinite(maxAttempts) || maxAttempts < 1 || maxAttempts > 50) {
+      setErrorMsg('Max attempts must be between 1 and 50.');
+      return;
+    }
+    if (!Number.isFinite(maxViolations) || maxViolations < 1 || maxViolations > 20) {
+      setErrorMsg('Max allowed violations must be between 1 and 20.');
+      return;
+    }
+
+    const startIso = localInputValueToIso(startTimeIso);
+    const endIso = localInputValueToIso(endTimeIso);
+    const releaseIso = localInputValueToIso(releaseAt);
+    if (startIso && endIso && new Date(endIso).getTime() <= new Date(startIso).getTime()) {
+      setErrorMsg('End window must be after the start window.');
+      return;
+    }
+
+    if (assignmentMode === 'group' && !assignedGroup.trim()) {
+      setErrorMsg('Select a target student group.');
+      return;
+    }
+    if (assignmentMode === 'students') {
+      if (assignedStudentProfileIds.length === 0) {
+        setErrorMsg('Select at least one student when assigning to specific students.');
+        return;
+      }
+      if (assignedStudentProfileIds.length > 300) {
+        setErrorMsg('A single test can assign at most 300 individual students. Use group assignment instead.');
+        return;
+      }
+    }
+
     if (selectedQuestions.length === 0) {
       setErrorMsg('Select at least one question from the Question Bank.');
+      return;
+    }
+    if (selectedQuestions.length > 300) {
+      setErrorMsg('An examination can contain at most 300 questions.');
       return;
     }
     if (requireAccessCode && !accessCode.trim()) {
@@ -220,15 +275,15 @@ export function AdminCreateTest() {
       await saveTest({
         test: {
           id,
-          title: title.trim(),
+          title: trimmedTitle,
           description: description.trim(),
           category: category.trim() || 'General',
           instructions: instructions.trim(),
           durationMinutes: Number(durationMinutes),
           maxMarks: Number(maxMarks.toFixed(2)),
           passingPercentage: Number(passingPercentage),
-          startTimeIso,
-          endTimeIso,
+          startTimeIso: startIso,
+          endTimeIso: endIso,
           maxAttempts: Number(maxAttempts),
           status,
           assignmentMode,
@@ -254,7 +309,7 @@ export function AdminCreateTest() {
           },
           resultSettings: {
             displayResultsImmediately,
-            releaseAt,
+            releaseAt: releaseIso,
             showCorrectAnswers,
             showExplanations,
             showLeaderboard,
@@ -285,6 +340,21 @@ export function AdminCreateTest() {
 
   if (loading) {
     return <div className="py-12 text-center text-xs text-neutral-500">Loading test builder...</div>;
+  }
+
+  if (notFound) {
+    return (
+      <div className="max-w-lg border border-neutral-950 bg-neutral-50 p-6 text-xs text-neutral-950 space-y-3">
+        <p>{errorMsg || 'Examination not found.'}</p>
+        <button
+          type="button"
+          onClick={() => navigate('/admin/tests')}
+          className="px-4 py-2 bg-neutral-950 text-white text-xs cursor-pointer"
+        >
+          Back to Examinations
+        </button>
+      </div>
+    );
   }
 
   return (

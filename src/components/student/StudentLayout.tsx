@@ -1,10 +1,18 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { LogOut } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { fetchPlatformSettings } from '../../services/firestoreService';
 
 export function StudentLayout() {
   const { studentProfile, signOutUser } = useAuth();
+  const [allowLeaderboard, setAllowLeaderboard] = useState(true);
+
+  useEffect(() => {
+    fetchPlatformSettings()
+      .then((s) => setAllowLeaderboard(s.allowStudentLeaderboard !== false))
+      .catch(() => {});
+  }, []);
 
   return (
     <div className="min-h-screen bg-white text-neutral-950 flex flex-col">
@@ -38,16 +46,18 @@ export function StudentLayout() {
           >
             Results
           </NavLink>
-          <NavLink
-            to="/student/leaderboard"
-            className={({ isActive }) =>
-              `whitespace-nowrap shrink-0 transition-colors ${
-                isActive ? 'text-neutral-950 underline underline-offset-8' : 'hover:text-neutral-950'
-              }`
-            }
-          >
-            Leaderboard
-          </NavLink>
+          {allowLeaderboard && (
+            <NavLink
+              to="/student/leaderboard"
+              className={({ isActive }) =>
+                `whitespace-nowrap shrink-0 transition-colors ${
+                  isActive ? 'text-neutral-950 underline underline-offset-8' : 'hover:text-neutral-950'
+                }`
+              }
+            >
+              Leaderboard
+            </NavLink>
+          )}
           <NavLink
             to="/student/security"
             className={({ isActive }) =>

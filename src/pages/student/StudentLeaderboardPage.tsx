@@ -3,6 +3,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { formatDurationSeconds } from '../../lib/utils';
 import {
   fetchLeaderboardForTest,
+  fetchPlatformSettings,
   fetchPublishedTestsForStudent,
 } from '../../services/firestoreService';
 import type { ExamResult, ExamTest } from '../../types/exam';
@@ -13,18 +14,31 @@ export function StudentLeaderboardPage() {
   const [selectedTestId, setSelectedTestId] = useState('');
   const [entries, setEntries] = useState<ExamResult[]>([]);
   const [loading, setLoading] = useState(true);
+  const [leaderboardAllowed, setLeaderboardAllowed] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!studentProfile) return;
     const load = async () => {
       setLoading(true);
+      setError(null);
       try {
-        const t = await fetchPublishedTestsForStudent(studentProfile);
+        const [settings, t] = await Promise.all([
+          fetchPlatformSettings(),
+          fetchPublishedTestsForStudent(studentProfile),
+        ]);
+        if (settings.allowStudentLeaderboard === false) {
+          setLeaderboardAllowed(false);
+          return;
+        }
+        setLeaderboardAllowed(true);
         const visible = t.filter((item) => item.resultSettings.showLeaderboard);
         setTests(visible);
         if (visible.length > 0) {
           setSelectedTestId(visible[0].id);
         }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to load leaderboards.');
       } finally {
         setLoading(false);
       }
@@ -33,7 +47,7 @@ export function StudentLeaderboardPage() {
   }, [studentProfile]);
 
   useEffect(() => {
-    if (!selectedTestId) {
+    if (!leaderboardAllowed || !selectedTestId) {
       setEntries([]);
       return;
     }
@@ -46,16 +60,36 @@ export function StudentLeaderboardPage() {
         setEntries([]);
         return;
       }
-      const list = await fetchLeaderboardForTest(selectedTestId);
-      setEntries(list);
+      try {
+        const list = await fetchLeaderboardForTest(selectedTestId);
+        setEntries(list);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to load leaderboard entries.');
+      }
     };
     void loadBoard();
-  }, [selectedTestId, tests]);
+  }, [leaderboardAllowed, selectedTestId, tests]);
 
   const activeTest = tests.find((t) => t.id === selectedTestId);
   const lockedUntilComplete =
     activeTest?.resultSettings.leaderboardAfterAllSubmitted &&
     activeTest.status !== 'completed';
+
+  if (!loading && !leaderboardAllowed) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-neutral-950">Leaderboard</h1>
+          <p className="text-xs text-neutral-500 mt-0.5">
+            Compare performance across examinations with released leaderboards.
+          </p>
+        </div>
+        <div className="border border-neutral-200 p-8 text-center text-xs text-neutral-600 bg-white">
+          Student leaderboard is currently disabled by the administrator.
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -80,6 +114,12 @@ export function StudentLeaderboardPage() {
           ))}
         </select>
       </div>
+
+      {error && (
+        <div className="border border-neutral-950 bg-neutral-50 px-4 py-3 text-xs text-neutral-950">
+          {error}
+        </div>
+      )}
 
       {lockedUntilComplete ? (
         <div className="border border-neutral-200 p-8 text-center text-xs text-neutral-600 bg-white">

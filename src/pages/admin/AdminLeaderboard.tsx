@@ -9,15 +9,19 @@ export function AdminLeaderboard() {
   const [results, setResults] = useState<ExamResult[]>([]);
   const [selectedTestId, setSelectedTestId] = useState('');
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     const load = async () => {
       setLoading(true);
+      setErrorMsg(null);
       try {
         const [t, r] = await Promise.all([fetchAllTests(100), fetchAllResults(300)]);
         setTests(t);
         setResults(r);
         if (t.length > 0) setSelectedTestId(t[0].id);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to load leaderboard.');
       } finally {
         setLoading(false);
       }
@@ -81,6 +85,19 @@ export function AdminLeaderboard() {
           </button>
         </div>
       </div>
+
+      {errorMsg && (
+        <div className="border border-neutral-950 bg-neutral-50 px-4 py-3 text-xs text-neutral-950 flex items-center justify-between gap-4">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="underline shrink-0 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <div className="border border-neutral-200 bg-white overflow-x-auto">
         <table className="w-full text-left border-collapse text-xs">

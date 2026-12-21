@@ -176,6 +176,7 @@ export interface ExamAttempt {
   violations: ViolationEvent[];
   violationCount: number;
   submissionReason: SubmissionReason;
+  startedAtMs?: number;
   expiresAtMs: number;
   timerSignature: string;
   startedAt?: unknown;

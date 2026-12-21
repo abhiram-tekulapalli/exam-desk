@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Clock } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
@@ -15,26 +15,31 @@ export function StudentDashboard() {
   const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
   const [results, setResults] = useState<ExamResult[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    if (!firebaseUser || !studentProfile) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const [t, a, r] = await Promise.all([
+        fetchPublishedTestsForStudent(studentProfile),
+        fetchAttemptsForStudent(firebaseUser.uid, studentProfile.profileId),
+        fetchResultsForStudent(firebaseUser.uid, studentProfile.profileId),
+      ]);
+      setTests(t);
+      setAttempts(a);
+      setResults(r);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load your assessments.');
+    } finally {
+      setLoading(false);
+    }
+  }, [firebaseUser, studentProfile]);
 
   useEffect(() => {
-    if (!firebaseUser || !studentProfile) return;
-    const load = async () => {
-      setLoading(true);
-      try {
-        const [t, a, r] = await Promise.all([
-          fetchPublishedTestsForStudent(studentProfile),
-          fetchAttemptsForStudent(firebaseUser.uid),
-          fetchResultsForStudent(firebaseUser.uid),
-        ]);
-        setTests(t);
-        setAttempts(a);
-        setResults(r);
-      } finally {
-        setLoading(false);
-      }
-    };
     void load();
-  }, [firebaseUser, studentProfile]);
+  }, [load]);
 
   const releasedResults = useMemo(
     () => results.filter((r) => r.released),
@@ -66,6 +71,18 @@ export function StudentDashboard() {
 
   return (
     <div className="space-y-8">
+      {error && (
+        <div className="border border-neutral-950 bg-neutral-50 px-4 py-3 text-xs text-neutral-950 flex items-center justify-between gap-4">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="underline font-medium shrink-0 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-neutral-200 pb-6">
         <div>
           <p className="text-xs font-mono text-neutral-500">

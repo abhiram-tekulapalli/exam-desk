@@ -13,12 +13,16 @@ export function AdminManageTests() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [deletingTest, setDeletingTest] = useState<ExamTest | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadTests = async () => {
     setLoading(true);
+    setErrorMsg(null);
     try {
       const list = await fetchAllTests(100);
       setTests(list);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load examinations.');
     } finally {
       setLoading(false);
     }
@@ -39,17 +43,25 @@ export function AdminManageTests() {
 
   const handleStatusChange = async (test: ExamTest, next: TestStatus) => {
     if (!firebaseUser) return;
-    await updateTestStatus(test, next, firebaseUser.uid, firebaseUser.email || 'admin');
-    await loadTests();
+    setErrorMsg(null);
+    try {
+      await updateTestStatus(test, next, firebaseUser.uid, firebaseUser.email || 'admin');
+      await loadTests();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update examination status.');
+    }
   };
 
   const handleConfirmDelete = async () => {
     if (!firebaseUser || !deletingTest) return;
     setDeleting(true);
+    setErrorMsg(null);
     try {
       await deleteTest(deletingTest, firebaseUser.uid, firebaseUser.email || 'admin');
       setDeletingTest(null);
       await loadTests();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete examination.');
     } finally {
       setDeleting(false);
     }
@@ -74,6 +86,19 @@ export function AdminManageTests() {
           <span>Create Examination</span>
         </Link>
       </div>
+
+      {errorMsg && (
+        <div className="border border-neutral-950 bg-neutral-50 px-4 py-3 text-xs text-neutral-950 flex items-center justify-between gap-4">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="underline shrink-0 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[220px]">

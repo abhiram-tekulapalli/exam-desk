@@ -76,12 +76,18 @@ export function AdminQuestionBank() {
   const [importProgress, setImportProgress] = useState<{ done: number; total: number } | null>(
     null
   );
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [deletingQuestion, setDeletingQuestion] = useState<QuestionWithKey | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const loadQuestions = async () => {
     setLoading(true);
+    setErrorMsg(null);
     try {
       const list = await fetchQuestionsWithKeys(600);
       setQuestions(list);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load question bank.');
     } finally {
       setLoading(false);
     }
@@ -162,6 +168,14 @@ export function AdminQuestionBank() {
   };
 
   const handleImageUpload = async (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      setEditorError('Only image files (PNG, JPG, GIF, WebP) can be attached.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setEditorError('Image file size must not exceed 5 MB.');
+      return;
+    }
     setUploadingImg(true);
     setEditorError(null);
     try {
@@ -183,6 +197,27 @@ export function AdminQuestionBank() {
     e.preventDefault();
     if (!firebaseUser) return;
     setEditorError(null);
+
+    const trimmedText = questionText.trim();
+    if (!trimmedText || trimmedText.length > 4000) {
+      setEditorError('Question text must be between 1 and 4000 characters.');
+      return;
+    }
+    if (explanation.trim().length > 4000) {
+      setEditorError('Explanation must not exceed 4000 characters.');
+      return;
+    }
+    const trimmedImage = imageUrl.trim();
+    if (trimmedImage) {
+      if (!/^https?:\/\//i.test(trimmedImage)) {
+        setEditorError('Image URL must start with http:// or https://');
+        return;
+      }
+      if (trimmedImage.length > 1000) {
+        setEditorError('Image URL must not exceed 1000 characters.');
+        return;
+      }
+    }
 
     const options: QuestionOption[] = [];
     if (questionType === 'true_false') {
@@ -208,8 +243,8 @@ export function AdminQuestionBank() {
 
     const m = Number(marks);
     const nm = Number(negativeMarks);
-    if (!Number.isFinite(m) || m <= 0 || !Number.isFinite(nm) || nm < 0) {
-      setEditorError('Marks must be positive and negative marks must be 0 or greater.');
+    if (!Number.isFinite(m) || m <= 0 || m > 1000 || !Number.isFinite(nm) || nm < 0 || nm > 1000) {
+      setEditorError('Marks must be between 0.01 and 1000, and negative marks between 0 and 1000.');
       return;
     }
 
@@ -219,7 +254,7 @@ export function AdminQuestionBank() {
       await saveQuestion(
         {
           id,
-          questionText,
+          questionText: trimmedText,
           questionType,
           options,
           marks: m,
@@ -227,10 +262,10 @@ export function AdminQuestionBank() {
           difficulty,
           topic,
           category,
-          imageUrl,
+          imageUrl: trimmedImage,
           correctOptions:
             questionType === 'multiple_select' ? filteredCorrect : [filteredCorrect[0]],
-          explanation,
+          explanation: explanation.trim(),
         },
         !editingId,
         firebaseUser.uid,
@@ -245,22 +280,36 @@ export function AdminQuestionBank() {
     }
   };
 
-  const handleDelete = async (qId: string) => {
-    if (!firebaseUser) return;
-    await deleteQuestion(qId, firebaseUser.uid, firebaseUser.email || 'admin');
-    await loadQuestions();
+  const handleConfirmDelete = async () => {
+    if (!firebaseUser || !deletingQuestion) return;
+    setDeleting(true);
+    setErrorMsg(null);
+    try {
+      await deleteQuestion(deletingQuestion.id, firebaseUser.uid, firebaseUser.email || 'admin');
+      setDeletingQuestion(null);
+      await loadQuestions();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete question.');
+    } finally {
+      setDeleting(false);
+    }
   };
 
   // --- Bulk Import Handlers ---
   const handleSpreadsheetUpload = async (file: File) => {
     setImportHeaderError(null);
-    const parsed = await parseSpreadsheetFile(file, existingTextsSet);
-    if (parsed.headerError) {
-      setImportHeaderError(parsed.headerError);
+    try {
+      const parsed = await parseSpreadsheetFile(file, existingTextsSet);
+      if (parsed.headerError) {
+        setImportHeaderError(parsed.headerError);
+        setImportRows([]);
+        return;
+      }
+      setImportRows(parsed.rows);
+    } catch (err) {
+      setImportHeaderError(err instanceof Error ? err.message : 'Unable to read spreadsheet file.');
       setImportRows([]);
-      return;
     }
-    setImportRows(parsed.rows);
   };
 
   const updateImportRowField = (
@@ -296,6 +345,7 @@ export function AdminQuestionBank() {
   const handleConfirmImport = async () => {
     if (!firebaseUser || validImportCount === 0 || invalidImportCount > 0) return;
     setImporting(true);
+    setImportHeaderError(null);
     try {
       const toInsert = convertValidatedRowsToQuestions(importRows);
       await bulkImportQuestions(
@@ -308,6 +358,10 @@ export function AdminQuestionBank() {
       setImportRows([]);
       setImportProgress(null);
       await loadQuestions();
+    } catch (err) {
+      setImportHeaderError(
+        err instanceof Error ? err.message : 'Bulk import failed. Some questions may have been saved.'
+      );
     } finally {
       setImporting(false);
     }
@@ -355,6 +409,19 @@ export function AdminQuestionBank() {
           </button>
         </div>
       </div>
+
+      {errorMsg && (
+        <div className="border border-neutral-950 bg-neutral-50 px-4 py-3 text-xs text-neutral-950 flex items-center justify-between gap-4">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="underline shrink-0 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-3">
@@ -470,7 +537,7 @@ export function AdminQuestionBank() {
                       <button
                         type="button"
                         title="Delete"
-                        onClick={() => void handleDelete(q.id)}
+                        onClick={() => setDeletingQuestion(q)}
                         className="p-1.5 text-neutral-500 hover:text-neutral-950 hover:bg-neutral-100 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1030,6 +1097,39 @@ export function AdminQuestionBank() {
                     : `Confirm Import (${validImportCount} Questions)`}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deletingQuestion && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-neutral-950 w-full max-w-sm p-6">
+            <h3 className="text-base font-semibold text-neutral-950 mb-2">
+              Delete Question?
+            </h3>
+            <p className="text-xs text-neutral-600 mb-5 leading-relaxed line-clamp-3">
+              This will permanently remove "{deletingQuestion.questionText}" and its answer key from
+              the question bank.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeletingQuestion(null)}
+                className="px-4 py-2 text-xs border border-neutral-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void handleConfirmDelete()}
+                className="px-4 py-2 text-xs font-medium bg-neutral-950 text-white hover:bg-neutral-800 disabled:opacity-50 cursor-pointer"
+              >
+                {deleting ? 'Deleting...' : 'Delete Permanently'}
+              </button>
             </div>
           </div>
         </div>

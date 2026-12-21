@@ -75,6 +75,7 @@ export function ExamInterfacePage() {
   const [fullscreenUnsupportedWarning, setFullscreenUnsupportedWarning] = useState(false);
   const [showSubmitConfirm, setShowSubmitConfirm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const attemptRef = useRef<ExamAttempt | null>(null);
   const answersRef = useRef<Record<string, string[]>>({});
@@ -101,6 +102,12 @@ export function ExamInterfacePage() {
     violationsRef.current = violations;
   }, [violations]);
 
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    };
+  }, []);
+
   // Load test metadata, sanitized questions, and check existing attempt
   useEffect(() => {
     if (!testId || !firebaseUser || !studentProfile) return;
@@ -114,7 +121,7 @@ export function ExamInterfacePage() {
           getDocs(
             query(
               collection(db, 'attempts'),
-              where('studentUid', '==', firebaseUser.uid),
+              where('studentProfileId', '==', studentProfile.profileId),
               limit(100)
             )
           ),
@@ -135,6 +142,10 @@ export function ExamInterfacePage() {
         const completedCount = existingAttempts.filter((a) => a.status !== 'in_progress').length;
 
         if (inProgress) {
+          const startedAtMs =
+            typeof inProgress.startedAtMs === 'number' && inProgress.startedAtMs > 0
+              ? inProgress.startedAtMs
+              : inProgress.expiresAtMs - tData.durationMinutes * 60_000;
           // Validate remaining time with server
           try {
             const timeCheck = await apiRequest<{
@@ -146,8 +157,7 @@ export function ExamInterfacePage() {
               body: {
                 attemptId: inProgress.id,
                 testId: inProgress.testId,
-                startedAtMs:
-                  inProgress.expiresAtMs - tData.durationMinutes * 60_000,
+                startedAtMs,
                 expiresAtMs: inProgress.expiresAtMs,
                 timerSignature: inProgress.timerSignature,
               },
@@ -158,16 +168,69 @@ export function ExamInterfacePage() {
             setRemainingMs(Math.max(0, inProgress.expiresAtMs - Date.now()));
           }
 
+          const visitedList = inProgress.visitedQuestions?.length
+            ? inProgress.visitedQuestions
+            : inProgress.questionOrder.slice(0, 1);
+          const visitedSet = new Set(visitedList);
+          let resumeIdx = 0;
+          for (let i = 0; i < inProgress.questionOrder.length; i++) {
+            if (visitedSet.has(inProgress.questionOrder[i])) {
+              resumeIdx = i;
+            }
+          }
+
+          const restoredLocks = new Set<string>();
+          if (!tData.questionSettings.allowAnswerChanges) {
+            const resumeQId = inProgress.questionOrder[resumeIdx];
+            for (const qId of inProgress.questionOrder) {
+              if (qId !== resumeQId && (inProgress.answers?.[qId] || []).length > 0) {
+                restoredLocks.add(qId);
+              }
+            }
+          }
+
           setAttempt(inProgress);
+          setCurrentIdx(resumeIdx);
+          setLockedQuestions(restoredLocks);
           setAnswers(inProgress.answers || {});
           setMarkedForReview(inProgress.markedForReview || []);
-          setVisitedQuestions(
-            inProgress.visitedQuestions?.length
-              ? inProgress.visitedQuestions
-              : inProgress.questionOrder.slice(0, 1)
-          );
+          setVisitedQuestions(visitedList);
           setViolations(inProgress.violations || []);
-        } else if (completedCount >= tData.maxAttempts) {
+          return;
+        }
+
+        // Verify examination access and scheduling rules before allowing a new attempt
+        if (!['published', 'active'].includes(tData.status)) {
+          setLoadError('This examination is not currently open for new attempts.');
+          return;
+        }
+        if (
+          tData.assignmentMode === 'group' &&
+          tData.assignedGroup &&
+          tData.assignedGroup.toLowerCase() !== (studentProfile.group || '').toLowerCase()
+        ) {
+          setLoadError('This examination is restricted to another student group.');
+          return;
+        }
+        if (
+          tData.assignmentMode === 'students' &&
+          !tData.assignedStudentProfileIds?.includes(studentProfile.profileId)
+        ) {
+          setLoadError('You are not assigned to this examination.');
+          return;
+        }
+        const now = Date.now();
+        if (tData.startTimeIso && new Date(tData.startTimeIso).getTime() > now) {
+          setLoadError(
+            `This examination opens on ${new Date(tData.startTimeIso).toLocaleString()}.`
+          );
+          return;
+        }
+        if (tData.endTimeIso && new Date(tData.endTimeIso).getTime() < now) {
+          setLoadError('The examination window has closed.');
+          return;
+        }
+        if (completedCount >= tData.maxAttempts) {
           setLoadError(
             `You have reached the maximum allowed attempts (${tData.maxAttempts}) for this examination.`
           );
@@ -236,6 +299,7 @@ export function ExamInterfacePage() {
       if (!att || !test || !firebaseUser || !studentProfile || isSubmittingRef.current) return;
       isSubmittingRef.current = true;
       setSubmitting(true);
+      setSubmitError(null);
 
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
 
@@ -245,7 +309,7 @@ export function ExamInterfacePage() {
           answers: answersRef.current,
           markedForReview: markedRef.current,
           visitedQuestions: visitedRef.current,
-          violations: violationsRef.current,
+          violations: violationsRef.current.slice(0, 100),
           violationCount: violationsRef.current.length,
           status: nextStatus,
           submissionReason: reason,
@@ -253,10 +317,20 @@ export function ExamInterfacePage() {
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
-        console.error('Final attempt lock error:', err);
+        isSubmittingRef.current = false;
+        setSubmitting(false);
+        setSubmitError(
+          err instanceof Error
+            ? `Failed to record your submission: ${err.message}. Please retry.`
+            : 'Failed to record your submission. Check your connection and retry.'
+        );
+        return;
       }
 
-      const startedAtMs = att.expiresAtMs - test.durationMinutes * 60_000;
+      const startedAtMs =
+        typeof att.startedAtMs === 'number' && att.startedAtMs > 0
+          ? att.startedAtMs
+          : att.expiresAtMs - test.durationMinutes * 60_000;
       let serverEvalStatus = 'pending_evaluation';
       try {
         const evalRes = await apiRequest<{ status: string }>('/api/exam/submit', {
@@ -349,14 +423,9 @@ export function ExamInterfacePage() {
         type,
         message,
       };
-      const nextViolations = [...violationsRef.current, event];
+      const nextViolations = [...violationsRef.current, event].slice(-100);
       violationsRef.current = nextViolations;
       setViolations(nextViolations);
-
-      void persistAttemptPatch({
-        violations: nextViolations,
-        violationCount: nextViolations.length,
-      });
 
       if (firebaseUser && studentProfile) {
         void writeAuditLog({
@@ -373,6 +442,10 @@ export function ExamInterfacePage() {
       if (autoSubmitOnViolationLimit && nextViolations.length > maxViolations) {
         void finalizeSubmission('EXCESSIVE_FULLSCREEN_OR_TAB_VIOLATIONS');
       } else {
+        void persistAttemptPatch({
+          violations: nextViolations,
+          violationCount: nextViolations.length,
+        });
         setWarningModal({
           count: nextViolations.length,
           maxAllowed: maxViolations,
@@ -491,6 +564,7 @@ export function ExamInterfacePage() {
         violations: [],
         violationCount: 0,
         submissionReason: '',
+        startedAtMs: serverStart.startedAtMs,
         expiresAtMs: serverStart.expiresAtMs,
         timerSignature: serverStart.timerSignature,
       };
@@ -799,6 +873,19 @@ export function ExamInterfacePage() {
             type="button"
             onClick={() => setFullscreenUnsupportedWarning(false)}
             className="underline ml-4 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {submitError && (
+        <div className="border-b border-neutral-950 bg-neutral-50 px-5 py-2.5 text-xs text-neutral-950 flex items-center justify-between gap-4">
+          <span>{submitError}</span>
+          <button
+            type="button"
+            onClick={() => setSubmitError(null)}
+            className="underline shrink-0 cursor-pointer"
           >
             Dismiss
           </button>

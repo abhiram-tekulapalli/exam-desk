@@ -41,7 +41,7 @@ export function generateTempPassword(length = 10): string {
   for (let i = 4; i < length; i++) {
     chars.push(all[array[i] % all.length]);
   }
-  return chars.sort(() => 0.5 - Math.random()).join('');
+  return shuffleArray(chars).join('');
 }
 
 export function makeSyntheticAuthEmail(): string {
@@ -107,6 +107,25 @@ export function formatTimestamp(value: unknown): string {
     }
   }
   return '—';
+}
+
+export function isoToLocalInputValue(iso: string | undefined | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}T${hh}:${mi}`;
+}
+
+export function localInputValueToIso(localVal: string | undefined | null): string {
+  const trimmed = (localVal || '').trim();
+  if (!trimmed) return '';
+  const d = new Date(trimmed);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString();
 }
 
 export function downloadFile(filename: string, content: BlobPart, mimeType: string): void {

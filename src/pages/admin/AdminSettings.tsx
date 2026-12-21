@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { EmailAuthProvider, linkWithCredential } from 'firebase/auth';
+import { EmailAuthProvider, linkWithCredential, updatePassword } from 'firebase/auth';
 import { useAuth } from '../../contexts/AuthContext';
 import { auth } from '../../lib/firebase';
 import { fetchPlatformSettings, savePlatformSettings } from '../../services/firestoreService';
@@ -13,19 +13,25 @@ export function AdminSettings() {
   const [allowStudentLeaderboard, setAllowStudentLeaderboard] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Link email/password credential to primary admin account
   const [adminPassword, setAdminPassword] = useState('');
+  const [linking, setLinking] = useState(false);
   const [linkStatus, setLinkStatus] = useState<string | null>(null);
 
   useEffect(() => {
     const load = async () => {
-      const s = await fetchPlatformSettings();
-      setInstitutionName(s.institutionName);
-      setSupportContact(s.supportContact);
-      setDefaultDurationMinutes(s.defaultDurationMinutes);
-      setDefaultMaxViolations(s.defaultMaxViolations);
-      setAllowStudentLeaderboard(s.allowStudentLeaderboard);
+      try {
+        const s = await fetchPlatformSettings();
+        setInstitutionName(s.institutionName);
+        setSupportContact(s.supportContact);
+        setDefaultDurationMinutes(s.defaultDurationMinutes);
+        setDefaultMaxViolations(s.defaultMaxViolations);
+        setAllowStudentLeaderboard(s.allowStudentLeaderboard);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to load platform settings.');
+      }
     };
     void load();
   }, []);
@@ -33,21 +39,37 @@ export function AdminSettings() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!firebaseUser) return;
-    setSaving(true);
     setSavedMsg(null);
+    setErrorMsg(null);
+    const trimmedName = institutionName.trim();
+    if (!trimmedName) {
+      setErrorMsg('Institution name is required.');
+      return;
+    }
+    if (!Number.isFinite(defaultDurationMinutes) || defaultDurationMinutes < 1 || defaultDurationMinutes > 600) {
+      setErrorMsg('Default test duration must be between 1 and 600 minutes.');
+      return;
+    }
+    if (!Number.isFinite(defaultMaxViolations) || defaultMaxViolations < 1 || defaultMaxViolations > 20) {
+      setErrorMsg('Default max violations must be between 1 and 20.');
+      return;
+    }
+    setSaving(true);
     try {
       await savePlatformSettings(
         {
-          institutionName,
-          supportContact,
-          defaultDurationMinutes,
-          defaultMaxViolations,
+          institutionName: trimmedName,
+          supportContact: supportContact.trim(),
+          defaultDurationMinutes: Number(defaultDurationMinutes),
+          defaultMaxViolations: Number(defaultMaxViolations),
           allowStudentLeaderboard,
         },
         firebaseUser.uid,
         firebaseUser.email || 'admin'
       );
       setSavedMsg('Platform settings saved.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save platform settings.');
     } finally {
       setSaving(false);
     }
@@ -61,6 +83,7 @@ export function AdminSettings() {
       setLinkStatus('Password must be at least 8 characters.');
       return;
     }
+    setLinking(true);
     try {
       const cred = EmailAuthProvider.credential(auth.currentUser.email, adminPassword);
       await linkWithCredential(auth.currentUser, cred);
@@ -69,7 +92,32 @@ export function AdminSettings() {
         'Email/Password credential linked to your primary administrator account. You can now sign in with either Google or Email/Password.'
       );
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('auth/provider-already-linked')) {
+        try {
+          await updatePassword(auth.currentUser, adminPassword);
+          setAdminPassword('');
+          setLinkStatus('Administrator Email/Password credential updated successfully.');
+          return;
+        } catch (updateErr) {
+          const uMsg = updateErr instanceof Error ? updateErr.message : String(updateErr);
+          if (uMsg.includes('auth/requires-recent-login')) {
+            setLinkStatus(
+              'An Email/Password credential is already linked. Please sign out and sign back in first before changing it.'
+            );
+            return;
+          }
+          setLinkStatus(uMsg);
+          return;
+        }
+      }
+      if (msg.includes('auth/requires-recent-login')) {
+        setLinkStatus('Please sign out and sign back in first before linking a password.');
+        return;
+      }
       setLinkStatus(err instanceof Error ? err.message : 'Unable to link credential.');
+    } finally {
+      setLinking(false);
     }
   };
 
@@ -88,6 +136,12 @@ export function AdminSettings() {
         <h3 className="text-sm font-semibold text-neutral-950 border-b border-neutral-200 pb-3">
           Institution &amp; Examination Defaults
         </h3>
+
+        {errorMsg && (
+          <div className="border border-neutral-950 bg-neutral-50 px-3 py-2 text-xs text-neutral-950">
+            {errorMsg}
+          </div>
+        )}
 
         {savedMsg && (
           <div className="border border-neutral-950 bg-neutral-50 px-3 py-2 text-xs text-neutral-950">
@@ -200,9 +254,10 @@ export function AdminSettings() {
           />
           <button
             type="submit"
-            className="px-4 h-9 text-xs font-medium border border-neutral-950 text-neutral-950 hover:bg-neutral-950 hover:text-white transition-colors cursor-pointer"
+            disabled={linking}
+            className="px-4 h-9 text-xs font-medium border border-neutral-950 text-neutral-950 hover:bg-neutral-950 hover:text-white disabled:opacity-50 transition-colors cursor-pointer"
           >
-            Set Password
+            {linking ? 'Saving...' : 'Set Password'}
           </button>
         </div>
       </form>

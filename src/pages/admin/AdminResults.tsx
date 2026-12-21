@@ -6,6 +6,7 @@ import {
   evaluateAttemptAsAdmin,
   fetchAllAttempts,
   fetchAllResults,
+  fetchPendingAttempts,
   updateResultVisibility,
 } from '../../services/firestoreService';
 import type { ExamAttempt, ExamResult } from '../../types/exam';
@@ -13,18 +14,32 @@ import type { ExamAttempt, ExamResult } from '../../types/exam';
 export function AdminResults() {
   const { firebaseUser } = useAuth();
   const [results, setResults] = useState<ExamResult[]>([]);
-  const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
+  const [pendingList, setPendingList] = useState<ExamAttempt[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [testFilter, setTestFilter] = useState('all');
   const [evaluatingId, setEvaluatingId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadData = async () => {
     setLoading(true);
+    setErrorMsg(null);
     try {
-      const [r, a] = await Promise.all([fetchAllResults(300), fetchAllAttempts(200)]);
+      const [r, pending, recentAttempts] = await Promise.all([
+        fetchAllResults(300),
+        fetchPendingAttempts(200),
+        fetchAllAttempts(200),
+      ]);
       setResults(r);
-      setAttempts(a);
+      const byId = new Map<string, ExamAttempt>();
+      for (const a of [...pending, ...recentAttempts]) {
+        if (a.status === 'submitted' || a.status === 'auto_submitted') {
+          byId.set(a.id, a);
+        }
+      }
+      setPendingList(Array.from(byId.values()));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load results.');
     } finally {
       setLoading(false);
     }
@@ -36,12 +51,8 @@ export function AdminResults() {
 
   const pendingAttempts = useMemo(() => {
     const evaluatedIds = new Set(results.map((r) => r.attemptId));
-    return attempts.filter(
-      (a) =>
-        (a.status === 'submitted' || a.status === 'auto_submitted') &&
-        !evaluatedIds.has(a.id)
-    );
-  }, [attempts, results]);
+    return pendingList.filter((a) => !evaluatedIds.has(a.id));
+  }, [pendingList, results]);
 
   const testNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -65,9 +76,12 @@ export function AdminResults() {
   const handleEvaluateOne = async (att: ExamAttempt) => {
     if (!firebaseUser) return;
     setEvaluatingId(att.id);
+    setErrorMsg(null);
     try {
       await evaluateAttemptAsAdmin(att, firebaseUser.uid, firebaseUser.email || 'admin');
       await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to evaluate attempt.');
     } finally {
       setEvaluatingId(null);
     }
@@ -75,17 +89,23 @@ export function AdminResults() {
 
   const handleToggleRelease = async (r: ExamResult) => {
     if (!firebaseUser) return;
-    const nextReleased = !r.released;
-    await updateResultVisibility(
-      r.attemptId,
-      {
-        released: nextReleased,
-        leaderboardPublished: nextReleased && r.showLeaderboard,
-      },
-      firebaseUser.uid,
-      firebaseUser.email || 'admin'
-    );
-    await loadData();
+    setErrorMsg(null);
+    try {
+      const nextReleased = !r.released;
+      await updateResultVisibility(
+        r.attemptId,
+        {
+          released: nextReleased,
+          ...(nextReleased ? { releaseAtIso: '' } : {}),
+          leaderboardPublished: nextReleased && r.showLeaderboard,
+        },
+        firebaseUser.uid,
+        firebaseUser.email || 'admin'
+      );
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update result visibility.');
+    }
   };
 
   const handleExportCsv = () => {
@@ -158,6 +178,19 @@ export function AdminResults() {
           </button>
         </div>
       </div>
+
+      {errorMsg && (
+        <div className="border border-neutral-950 bg-neutral-50 px-4 py-3 text-xs text-neutral-950 flex items-center justify-between gap-4">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="underline shrink-0 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {pendingAttempts.length > 0 && (
         <div className="border border-neutral-950 bg-neutral-50 p-4 space-y-3">

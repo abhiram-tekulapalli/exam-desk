@@ -136,6 +136,8 @@ export function validateImportRows(
 
     if (!text) {
       errors.push('Missing question_text');
+    } else if (text.length > 4000) {
+      errors.push('question_text must not exceed 4000 characters');
     }
 
     let isDuplicate = false;
@@ -208,13 +210,13 @@ export function validateImportRows(
     }
 
     const marksVal = Number(row.marks);
-    if (!Number.isFinite(marksVal) || marksVal <= 0) {
-      errors.push('marks must be a positive number');
+    if (!Number.isFinite(marksVal) || marksVal <= 0 || marksVal > 1000) {
+      errors.push('marks must be between 0.01 and 1000');
     }
 
     const negVal = row.negative_marks.trim() === '' ? 0 : Number(row.negative_marks);
-    if (!Number.isFinite(negVal) || negVal < 0) {
-      errors.push('negative_marks must be 0 or greater');
+    if (!Number.isFinite(negVal) || negVal < 0 || negVal > 1000) {
+      errors.push('negative_marks must be between 0 and 1000');
     }
 
     const diff = row.difficulty.trim().toLowerCase();
@@ -222,8 +224,15 @@ export function validateImportRows(
       errors.push('difficulty must be Easy, Medium, or Hard');
     }
 
-    if (row.image_url.trim() && !/^https?:\/\//i.test(row.image_url.trim())) {
+    if (row.explanation.trim().length > 4000) {
+      errors.push('explanation must not exceed 4000 characters');
+    }
+
+    const trimmedImg = row.image_url.trim();
+    if (trimmedImg && !/^https?:\/\//i.test(trimmedImg)) {
       errors.push('image_url must start with http:// or https://');
+    } else if (trimmedImg.length > 1000) {
+      errors.push('image_url must not exceed 1000 characters');
     }
 
     return {
@@ -255,7 +264,9 @@ export async function parseSpreadsheetFile(
     return { headerError: 'The file must include a header row and at least one question row.', rows: [] };
   }
 
-  const rawHeaders = (matrix[0] || []).map((h) => String(h).trim().toLowerCase());
+  const rawHeaders = (matrix[0] || []).map((h) =>
+    String(h).replace(/^\uFEFF/, '').trim().toLowerCase()
+  );
   const missingCols = TEMPLATE_COLUMNS.filter((col, idx) => rawHeaders[idx] !== col);
   if (missingCols.length > 0) {
     return {

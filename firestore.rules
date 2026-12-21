@@ -42,6 +42,10 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/students/$(request.auth.uid)).data.status == 'active';
     }
 
+    function currentStudentProfileId() {
+      return get(/databases/$(database)/documents/students/$(request.auth.uid)).data.profileId;
+    }
+
     // --- Entity Validation Blueprints ---
     function isValidAdmin(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
@@ -224,7 +228,7 @@ service cloud.firestore {
           'studentUsername', 'studentName', 'studentGroup', 'status',
           'questionOrder', 'optionOrderMap', 'answers', 'markedForReview',
           'visitedQuestions', 'violations', 'violationCount',
-          'submissionReason', 'expiresAtMs', 'timerSignature',
+          'submissionReason', 'startedAtMs', 'expiresAtMs', 'timerSignature',
           'startedAt', 'submittedAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -248,6 +252,7 @@ service cloud.firestore {
         && (data.violations.size() == 0 || data.violations[0] is map)
         && data.violationCount is number && data.violationCount >= 0 && data.violationCount <= 100
         && data.submissionReason in ['', 'MANUAL', 'TIME_EXPIRED', 'EXCESSIVE_FULLSCREEN_OR_TAB_VIOLATIONS']
+        && (!('startedAtMs' in data) || (data.startedAtMs is number && data.startedAtMs > 0))
         && data.expiresAtMs is number && data.expiresAtMs > 0
         && data.timerSignature is string && data.timerSignature.size() <= 256
         && data.startedAt is timestamp
@@ -428,7 +433,7 @@ service cloud.firestore {
     match /tests/{testId} {
       allow get: if isValidId(testId) && (
         isAdmin()
-        || (isActiveStudent() && existing().status in ['published', 'active', 'completed'])
+        || (isActiveStudent() && (resource == null || existing().status in ['published', 'active', 'completed']))
       );
       allow list: if isAdmin() || (isActiveStudent() && resource.data.status in ['published', 'active', 'completed']);
       allow create: if isValidId(testId) && isAdmin() && isValidTest(incoming())
@@ -468,13 +473,23 @@ service cloud.firestore {
     match /attempts/{attemptId} {
       allow get: if isValidId(attemptId) && (
         isAdmin()
-        || (isActiveStudent() && existing().studentUid == request.auth.uid)
+        || (isActiveStudent() && (
+          resource == null
+          || existing().studentUid == request.auth.uid
+          || existing().studentProfileId == currentStudentProfileId()
+        ))
       );
-      allow list: if isAdmin() || (isActiveStudent() && resource.data.studentUid == request.auth.uid);
+      allow list: if isAdmin() || (
+        isActiveStudent() && (
+          resource.data.studentUid == request.auth.uid
+          || resource.data.studentProfileId == currentStudentProfileId()
+        )
+      );
       allow create: if isValidId(attemptId) && isActiveStudent()
         && isValidAttempt(incoming())
         && incoming().id == attemptId
         && incoming().studentUid == request.auth.uid
+        && incoming().studentProfileId == currentStudentProfileId()
         && incoming().status == 'in_progress'
         && incoming().violationCount == 0
         && incoming().submissionReason == ''
@@ -513,12 +528,15 @@ service cloud.firestore {
       allow get: if isValidId(attemptId) && (
         isAdmin()
         || (isActiveStudent() && (
-          existing().studentUid == request.auth.uid
+          resource == null
+          || existing().studentUid == request.auth.uid
+          || existing().studentProfileId == currentStudentProfileId()
           || existing().leaderboardPublished == true
         ))
       );
       allow list: if isAdmin()
         || (isActiveStudent() && resource.data.studentUid == request.auth.uid)
+        || (isActiveStudent() && resource.data.studentProfileId == currentStudentProfileId())
         || (isActiveStudent() && resource.data.leaderboardPublished == true);
       allow create: if isValidId(attemptId) && isAdmin() && isValidResult(incoming())
         && incoming().attemptId == attemptId

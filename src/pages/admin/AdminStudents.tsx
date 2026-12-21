@@ -22,6 +22,7 @@ import {
   formatTimestamp,
   generateTempPassword,
   generateUsername,
+  normalizeUsername,
 } from '../../lib/utils';
 import {
   createStudentAccount,
@@ -81,6 +82,7 @@ export function AdminStudents() {
     { displayName: string; username: string; contactEmail: string; group: string }[]
   >([]);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [resettingUid, setResettingUid] = useState<string | null>(null);
 
   const loadData = async () => {
     setLoading(true);
@@ -88,6 +90,8 @@ export function AdminStudents() {
       const [s, r] = await Promise.all([fetchStudents(300), fetchAllResults(300)]);
       setStudents(s);
       setResults(r);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load student directory.');
     } finally {
       setLoading(false);
     }
@@ -170,8 +174,9 @@ export function AdminStudents() {
   };
 
   const handleResetPassword = async (student: StudentAccount) => {
-    if (!firebaseUser) return;
+    if (!firebaseUser || resettingUid) return;
     setErrorMsg(null);
+    setResettingUid(student.uid);
     const newPass = generateTempPassword();
     try {
       const res = await resetStudentCredentials({
@@ -193,43 +198,64 @@ export function AdminStudents() {
       await loadData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to reset credentials.');
+    } finally {
+      setResettingUid(null);
     }
   };
 
   const handleToggleStatus = async (student: StudentAccount) => {
     if (!firebaseUser) return;
-    const next = student.status === 'active' ? 'inactive' : 'active';
-    await toggleStudentStatus(student, next, firebaseUser.uid, firebaseUser.email || 'admin');
-    await loadData();
+    setErrorMsg(null);
+    try {
+      const next = student.status === 'active' ? 'inactive' : 'active';
+      await toggleStudentStatus(student, next, firebaseUser.uid, firebaseUser.email || 'admin');
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update student status.');
+    }
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!firebaseUser || !editingStudent) return;
-    await updateStudentDetails(
-      editingStudent.uid,
-      {
-        displayName: editName,
-        contactEmail: editEmail,
-        phone: editPhone,
-        group: editGroup,
-      },
-      firebaseUser.uid,
-      firebaseUser.email || 'admin'
-    );
-    setEditingStudent(null);
-    await loadData();
+    if (!editName.trim()) {
+      setErrorMsg('Display name cannot be blank.');
+      return;
+    }
+    setErrorMsg(null);
+    try {
+      await updateStudentDetails(
+        editingStudent.uid,
+        {
+          displayName: editName,
+          contactEmail: editEmail,
+          phone: editPhone,
+          group: editGroup,
+        },
+        firebaseUser.uid,
+        firebaseUser.email || 'admin'
+      );
+      setEditingStudent(null);
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save student changes.');
+    }
   };
 
   const handleConfirmDelete = async () => {
     if (!firebaseUser || !deletingStudent) return;
-    await deleteStudentAccount(
-      deletingStudent,
-      firebaseUser.uid,
-      firebaseUser.email || 'admin'
-    );
-    setDeletingStudent(null);
-    await loadData();
+    setErrorMsg(null);
+    try {
+      await deleteStudentAccount(
+        deletingStudent,
+        firebaseUser.uid,
+        firebaseUser.email || 'admin'
+      );
+      setDeletingStudent(null);
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete student account.');
+    }
   };
 
   const handleExportStudents = () => {
@@ -261,23 +287,44 @@ export function AdminStudents() {
   };
 
   const handleBulkCsvFile = async (file: File) => {
-    const buf = await file.arrayBuffer();
-    const wb = XLSX.read(buf, { type: 'array' });
-    const sheet = wb.Sheets[wb.SheetNames[0]];
-    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
-    const parsed = rows
-      .map((r) => {
-        const name = String(r.display_name || r.name || r.student_name || '').trim();
-        const uname = String(r.username || '').trim() || generateUsername(name);
-        return {
-          displayName: name,
-          username: uname,
-          contactEmail: String(r.email || r.contact_email || '').trim(),
-          group: String(r.group || 'General').trim(),
-        };
-      })
-      .filter((r) => r.displayName.length > 0);
-    setBulkRows(parsed);
+    setErrorMsg(null);
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      const firstSheet = wb.SheetNames[0];
+      if (!firstSheet) {
+        setErrorMsg('The uploaded file contains no readable sheets.');
+        setBulkRows([]);
+        return;
+      }
+      const sheet = wb.Sheets[firstSheet];
+      const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
+      const seenUsernames = new Set(students.map((s) => normalizeUsername(s.username)));
+      const parsed = rows
+        .map((r, idx) => {
+          const name = String(r.display_name || r.name || r.student_name || '').trim();
+          if (!name) return null;
+          let uname = normalizeUsername(String(r.username || '')) || generateUsername(name);
+          if (seenUsernames.has(uname)) {
+            uname = `${uname.slice(0, 56)}.${idx + 1}`;
+          }
+          seenUsernames.add(uname);
+          return {
+            displayName: name,
+            username: uname,
+            contactEmail: String(r.email || r.contact_email || '').trim(),
+            group: String(r.group || 'General').trim() || 'General',
+          };
+        })
+        .filter((r): r is NonNullable<typeof r> => Boolean(r));
+      if (parsed.length === 0) {
+        setErrorMsg('No valid student rows found. Ensure a "display_name" column is present.');
+      }
+      setBulkRows(parsed);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to parse spreadsheet file.');
+      setBulkRows([]);
+    }
   };
 
   const handleRunBulkImport = async () => {
@@ -285,30 +332,51 @@ export function AdminStudents() {
     setBulkBusy(true);
     setErrorMsg(null);
     const createdList: { displayName: string; username: string; tempPassword: string }[] = [];
+    const failedRows: typeof bulkRows = [];
+    let firstError: string | null = null;
     try {
-      for (const r of bulkRows) {
-        const pw = generateTempPassword();
-        const res = await createStudentAccount({
-          displayName: r.displayName,
-          username: r.username,
-          contactEmail: r.contactEmail,
-          group: r.group,
-          tempPassword: pw,
-          adminUid: firebaseUser.uid,
-          adminLabel: firebaseUser.email || 'admin',
-        });
-        createdList.push({
-          displayName: r.displayName,
-          username: res.username,
-          tempPassword: res.tempPassword,
+      for (let i = 0; i < bulkRows.length; i++) {
+        const r = bulkRows[i];
+        try {
+          const pw = generateTempPassword();
+          const res = await createStudentAccount({
+            displayName: r.displayName,
+            username: r.username,
+            contactEmail: r.contactEmail,
+            group: r.group,
+            tempPassword: pw,
+            adminUid: firebaseUser.uid,
+            adminLabel: firebaseUser.email || 'admin',
+          });
+          createdList.push({
+            displayName: r.displayName,
+            username: res.username,
+            tempPassword: res.tempPassword,
+          });
+        } catch (rowErr) {
+          failedRows.push(r);
+          if (!firstError) {
+            firstError = rowErr instanceof Error ? rowErr.message : 'Failed to create account.';
+          }
+        }
+      }
+
+      if (createdList.length > 0) {
+        setCredentialReveal({
+          title: `Provisioned ${createdList.length} Student Account${createdList.length === 1 ? '' : 's'}`,
+          items: createdList,
         });
       }
-      setShowBulkModal(false);
-      setBulkRows([]);
-      setCredentialReveal({
-        title: `Provisioned ${createdList.length} Student Accounts`,
-        items: createdList,
-      });
+
+      if (failedRows.length > 0) {
+        setBulkRows(failedRows);
+        setErrorMsg(
+          `${createdList.length} created, ${failedRows.length} remaining. First error: ${firstError}`
+        );
+      } else {
+        setShowBulkModal(false);
+        setBulkRows([]);
+      }
       await loadData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Bulk student creation failed.');
@@ -512,9 +580,10 @@ export function AdminStudents() {
                       </button>
                       <button
                         type="button"
+                        disabled={resettingUid === s.uid}
                         title="Reset temporary password"
                         onClick={() => void handleResetPassword(s)}
-                        className="p-1.5 text-neutral-500 hover:text-neutral-950 hover:bg-neutral-100 cursor-pointer"
+                        className="p-1.5 text-neutral-500 hover:text-neutral-950 hover:bg-neutral-100 disabled:opacity-40 cursor-pointer"
                       >
                         <KeyRound className="w-3.5 h-3.5" />
                       </button>
@@ -715,11 +784,15 @@ export function AdminStudents() {
                   <button
                     type="button"
                     onClick={() => {
-                      void navigator.clipboard.writeText(
-                        `ExamDesk Login\nUsername: ${item.username}\nTemporary Password: ${item.tempPassword}`
-                      );
-                      setCopiedIdx(idx);
-                      setTimeout(() => setCopiedIdx(null), 1500);
+                      navigator.clipboard
+                        .writeText(
+                          `ExamDesk Login\nUsername: ${item.username}\nTemporary Password: ${item.tempPassword}`
+                        )
+                        .then(() => {
+                          setCopiedIdx(idx);
+                          setTimeout(() => setCopiedIdx(null), 1500);
+                        })
+                        .catch(() => {});
                     }}
                     className="px-2.5 py-1.5 border border-neutral-300 text-xs flex items-center gap-1 hover:bg-neutral-50 cursor-pointer shrink-0"
                   >

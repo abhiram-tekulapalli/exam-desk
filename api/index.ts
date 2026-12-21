@@ -6,7 +6,11 @@ const SIGNING_SECRET_CONFIGURED = Boolean(process.env.EXAMDESK_SIGNING_SECRET);
 const SIGNING_SECRET =
   process.env.EXAMDESK_SIGNING_SECRET || crypto.randomBytes(32).toString('hex');
 const FIREBASE_PROJECT_ID =
-  process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '';
+  process.env.FIREBASE_PROJECT_ID ||
+  process.env.VITE_FIREBASE_PROJECT_ID ||
+  process.env.GCLOUD_PROJECT ||
+  process.env.GOOGLE_CLOUD_PROJECT ||
+  '';
 
 interface VerifiedUser {
   uid: string;
@@ -24,9 +28,14 @@ async function getVerifyIdToken() {
   if (cachedVerifyIdToken) return cachedVerifyIdToken;
   const { getApp, getApps, initializeApp } = await import('firebase-admin/app');
   const { getAuth } = await import('firebase-admin/auth');
+  if (!FIREBASE_PROJECT_ID && getApps().length === 0) {
+    throw Object.assign(new Error('Server Firebase project ID is not configured'), {
+      isConfigError: true,
+    });
+  }
   const adminApp = getApps().length
     ? getApp()
-    : initializeApp(FIREBASE_PROJECT_ID ? { projectId: FIREBASE_PROJECT_ID } : undefined);
+    : initializeApp({ projectId: FIREBASE_PROJECT_ID });
   const auth = getAuth(adminApp);
   cachedVerifyIdToken = (token: string) => auth.verifyIdToken(token);
   return cachedVerifyIdToken;
@@ -119,7 +128,7 @@ async function verifyBearerUser(req: IncomingMessage): Promise<VerifiedUser | nu
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {
     const method = (req.method || 'GET').toUpperCase();
-    const urlObj = new URL(req.url || '/', `https://${req.headers.host || 'localhost'}`);
+    const urlObj = new URL(req.url || '/', 'http://localhost');
     const pathname = urlObj.pathname.replace(/\/+$/, '') || '/';
 
     if (pathname === '/api/health' && method === 'GET') {
@@ -142,7 +151,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     let user: VerifiedUser | null = null;
     try {
       user = await verifyBearerUser(req);
-    } catch {
+    } catch (err) {
+      if (err && typeof err === 'object' && 'isConfigError' in err) {
+        sendJson(res, 500, { error: 'Server Firebase project configuration is missing' });
+        return;
+      }
       sendJson(res, 401, { error: 'Invalid or expired authentication token' });
       return;
     }
@@ -235,11 +248,23 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     if (pathname === '/api/exam/validate-time' && method === 'POST') {
       const body = await readJsonBody(req);
-      const attemptId = String(body.attemptId || '');
-      const testId = String(body.testId || '');
-      const startedAtMs = Number(body.startedAtMs || 0);
-      const expiresAtMs = Number(body.expiresAtMs || 0);
-      const timerSignature = String(body.timerSignature || '');
+      const attemptId = String(body.attemptId || '').trim();
+      const testId = String(body.testId || '').trim();
+      const startedAtMs = Number(body.startedAtMs);
+      const expiresAtMs = Number(body.expiresAtMs);
+      const timerSignature = String(body.timerSignature || '').trim();
+
+      if (
+        !attemptId ||
+        !testId ||
+        !Number.isFinite(startedAtMs) ||
+        !Number.isFinite(expiresAtMs) ||
+        startedAtMs <= 0 ||
+        expiresAtMs < startedAtMs
+      ) {
+        sendJson(res, 400, { error: 'Invalid timer validation payload' });
+        return;
+      }
 
       const expectedSig = signHmac(
         buildTimerTokenPayload(attemptId, testId, user.uid, startedAtMs, expiresAtMs)
@@ -263,8 +288,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       const body = await readJsonBody(req);
       const attemptId = String(body.attemptId || '').trim();
       const testId = String(body.testId || '').trim();
-      const startedAtMs = Number(body.startedAtMs || 0);
-      const expiresAtMs = Number(body.expiresAtMs || 0);
+      const rawStarted = Number(body.startedAtMs);
+      const rawExpires = Number(body.expiresAtMs);
+      const startedAtMs = Number.isFinite(rawStarted) ? rawStarted : 0;
+      const expiresAtMs = Number.isFinite(rawExpires) ? rawExpires : 0;
       const timerSignature = String(body.timerSignature || '').trim();
 
       if (!attemptId || !testId) {
@@ -284,7 +311,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
 
       const timeTakenSeconds =
-        startedAtMs > 0
+        startedAtMs > 0 && expiresAtMs >= startedAtMs
           ? Math.max(0, Math.min((expiresAtMs - startedAtMs) / 1000, (now - startedAtMs) / 1000))
           : 0;
 

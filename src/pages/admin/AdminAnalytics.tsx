@@ -22,10 +22,12 @@ export function AdminAnalytics() {
   const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
   const [questions, setQuestions] = useState<QuestionWithKey[]>([]);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     const load = async () => {
       setLoading(true);
+      setErrorMsg(null);
       try {
         const [r, a, q] = await Promise.all([
           fetchAllResults(300),
@@ -35,6 +37,8 @@ export function AdminAnalytics() {
         setResults(r);
         setAttempts(a);
         setQuestions(q);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to load analytics.');
       } finally {
         setLoading(false);
       }
@@ -105,6 +109,19 @@ export function AdminAnalytics() {
           Aggregate pass rates, accuracy trends, integrity flags, and question bank coverage.
         </p>
       </div>
+
+      {errorMsg && (
+        <div className="border border-neutral-950 bg-neutral-50 px-4 py-3 text-xs text-neutral-950 flex items-center justify-between gap-4">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="underline shrink-0 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-px bg-neutral-200 border border-neutral-200">
         <div className="bg-white p-5">
