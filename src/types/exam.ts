@@ -119,6 +119,7 @@ export interface ExamTest {
   markingSettings: MarkingSettings;
   resultSettings: ResultSettings;
   securitySettings: SecuritySettings;
+  sealedKeysToken?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -179,6 +180,7 @@ export interface ExamAttempt {
   startedAtMs?: number;
   expiresAtMs: number;
   timerSignature: string;
+  sealedResultToken?: string;
   startedAt?: unknown;
   submittedAt?: unknown;
   updatedAt?: unknown;

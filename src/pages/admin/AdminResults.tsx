@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Download, Eye, EyeOff, RefreshCw, Search } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Download, Eye, EyeOff, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { csvCell, downloadFile, formatDurationSeconds } from '../../lib/utils';
 import {
+  autoEvaluatePendingAttempts,
+  deleteAttemptAsAdmin,
   evaluateAttemptAsAdmin,
   fetchAllAttempts,
   fetchAllResults,
@@ -15,16 +17,30 @@ export function AdminResults() {
   const { firebaseUser } = useAuth();
   const [results, setResults] = useState<ExamResult[]>([]);
   const [pendingList, setPendingList] = useState<ExamAttempt[]>([]);
+  const [failureReasons, setFailureReasons] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [testFilter, setTestFilter] = useState('all');
   const [evaluatingId, setEvaluatingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
+      if (firebaseUser) {
+        const autoRes = await autoEvaluatePendingAttempts(
+          firebaseUser.uid,
+          firebaseUser.email || 'admin'
+        );
+        const reasons: Record<string, string> = {};
+        for (const item of autoRes.failed) {
+          reasons[item.attempt.id] = item.reason;
+        }
+        setFailureReasons(reasons);
+      }
+
       const [r, pending, recentAttempts] = await Promise.all([
         fetchAllResults(300),
         fetchPendingAttempts(200),
@@ -43,11 +59,11 @@ export function AdminResults() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [firebaseUser]);
 
   useEffect(() => {
     void loadData();
-  }, []);
+  }, [loadData]);
 
   const pendingAttempts = useMemo(() => {
     const evaluatedIds = new Set(results.map((r) => r.attemptId));
@@ -81,9 +97,25 @@ export function AdminResults() {
       await evaluateAttemptAsAdmin(att, firebaseUser.uid, firebaseUser.email || 'admin');
       await loadData();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to evaluate attempt.');
+      const msg = err instanceof Error ? err.message : 'Unable to evaluate attempt.';
+      setFailureReasons((prev) => ({ ...prev, [att.id]: msg }));
+      setErrorMsg(msg);
     } finally {
       setEvaluatingId(null);
+    }
+  };
+
+  const handleDeleteOrphan = async (att: ExamAttempt) => {
+    if (!firebaseUser) return;
+    setDeletingId(att.id);
+    setErrorMsg(null);
+    try {
+      await deleteAttemptAsAdmin(att.id, firebaseUser.uid, firebaseUser.email || 'admin');
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to remove orphaned attempt.');
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -194,26 +226,52 @@ export function AdminResults() {
 
       {pendingAttempts.length > 0 && (
         <div className="border border-neutral-950 bg-neutral-50 p-4 space-y-3">
-          <p className="text-xs font-semibold text-neutral-950">
-            Pending Submissions ({pendingAttempts.length})
-          </p>
+          <div>
+            <p className="text-xs font-semibold text-neutral-950">
+              Pending &amp; Unresolved Submissions ({pendingAttempts.length})
+            </p>
+            <p className="text-[11px] text-neutral-600 mt-0.5">
+              Completed attempts usually evaluate automatically. Submissions listed here could not
+              be recovered automatically.
+            </p>
+          </div>
           <div className="divide-y divide-neutral-200 border border-neutral-200 bg-white">
             {pendingAttempts.map((att) => (
-              <div key={att.id} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
-                <div>
-                  <span className="font-medium text-neutral-950">{att.studentName}</span>{' '}
-                  <span className="font-mono text-neutral-500">({att.studentUsername})</span> —{' '}
-                  <span>{att.testTitle}</span>{' '}
-                  <span className="text-neutral-500">({att.submissionReason || 'MANUAL'})</span>
+              <div
+                key={att.id}
+                className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <div>
+                    <span className="font-medium text-neutral-950">{att.studentName}</span>{' '}
+                    <span className="font-mono text-neutral-500">({att.studentUsername})</span> —{' '}
+                    <span>{att.testTitle}</span>{' '}
+                    <span className="text-neutral-500">({att.submissionReason || 'MANUAL'})</span>
+                  </div>
+                  {failureReasons[att.id] && (
+                    <p className="text-[11px] text-neutral-600">{failureReasons[att.id]}</p>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  disabled={evaluatingId === att.id}
-                  onClick={() => void handleEvaluateOne(att)}
-                  className="px-3 py-1.5 text-xs font-medium bg-neutral-950 text-white disabled:opacity-50 cursor-pointer"
-                >
-                  {evaluatingId === att.id ? 'Evaluating...' : 'Evaluate Now'}
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={evaluatingId === att.id || deletingId === att.id}
+                    onClick={() => void handleEvaluateOne(att)}
+                    className="px-3 py-1.5 text-xs font-medium bg-neutral-950 text-white disabled:opacity-50 cursor-pointer"
+                  >
+                    {evaluatingId === att.id ? 'Retrying...' : 'Retry'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={evaluatingId === att.id || deletingId === att.id}
+                    onClick={() => void handleDeleteOrphan(att)}
+                    title="Delete unrecoverable attempt"
+                    className="px-2.5 py-1.5 text-xs border border-neutral-300 text-neutral-700 hover:bg-neutral-50 disabled:opacity-50 cursor-pointer flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{deletingId === att.id ? 'Removing...' : 'Delete Orphan'}</span>
+                  </button>
+                </div>
               </div>
             ))}
           </div>

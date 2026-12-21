@@ -109,6 +109,48 @@ export function formatTimestamp(value: unknown): string {
   return '—';
 }
 
+export function timestampToMs(value: unknown): number {
+  if (!value) return 0;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? 0 : value.getTime();
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : 0;
+  }
+  if (typeof value === 'string') {
+    const t = new Date(value).getTime();
+    return Number.isFinite(t) ? t : 0;
+  }
+  if (typeof value === 'object' && value !== null) {
+    if ('toMillis' in value && typeof (value as { toMillis?: unknown }).toMillis === 'function') {
+      try {
+        return (value as { toMillis: () => number }).toMillis();
+      } catch {
+        return 0;
+      }
+    }
+    if ('toDate' in value && typeof (value as { toDate?: unknown }).toDate === 'function') {
+      try {
+        return (value as { toDate: () => Date }).toDate().getTime();
+      } catch {
+        return 0;
+      }
+    }
+    if ('seconds' in value && typeof (value as { seconds?: unknown }).seconds === 'number') {
+      return (value as { seconds: number }).seconds * 1000;
+    }
+  }
+  return 0;
+}
+
+export function isResultReleased(released: boolean, releaseAtIso?: string | null): boolean {
+  if (!released) return false;
+  if (!releaseAtIso) return true;
+  const releaseMs = new Date(releaseAtIso).getTime();
+  if (!Number.isFinite(releaseMs)) return true;
+  return releaseMs <= Date.now();
+}
+
 export function isoToLocalInputValue(iso: string | undefined | null): string {
   if (!iso) return '';
   const d = new Date(iso);

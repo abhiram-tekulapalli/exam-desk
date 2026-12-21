@@ -27,11 +27,16 @@ import {
   where,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { apiRequest } from '../lib/api';
 import { normalizeUsername } from '../lib/utils';
-import type { ExamResult, ExamTest, ExamTestPrivateConfig, StudentAccount, UserRole } from '../types/exam';
+import {
+  autoEvaluatePendingAttempts,
+  sealUnsealedPublishedTests,
+} from '../services/firestoreService';
+import type { StudentAccount, UserRole } from '../types/exam';
 
-const PRIMARY_ADMIN_EMAIL = 'abhiramtekulapalli@gmail.com';
+const PRIMARY_ADMIN_EMAIL = (
+  import.meta.env.VITE_PRIMARY_ADMIN_EMAIL?.trim() || 'abhiramtekulapalli@gmail.com'
+).toLowerCase();
 
 interface AuthContextValue {
   firebaseUser: User | null;
@@ -68,136 +73,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const clearAuthError = useCallback(() => setAuthError(null), []);
 
-  const syncPublishedTestsToServer = useCallback(async () => {
+  const syncAndAutoEvaluateAdmin = useCallback(async (user: User) => {
     try {
-      const health = await apiRequest<{ runtime?: string }>('/api/health').catch(() => null);
-      if (health?.runtime === 'vercel-serverless') {
-        return;
-      }
-
-      const testsSnap = await getDocs(query(collection(db, 'tests'), limit(100)));
-      const syncPayload: unknown[] = [];
-
-      for (const testDoc of testsSnap.docs) {
-        const testData = testDoc.data() as ExamTest;
-        if (['published', 'active', 'completed'].includes(testData.status)) {
-          const privRef = doc(db, 'tests', testDoc.id, 'private', 'answerKeys');
-          const privSnap = await getDoc(privRef);
-          if (privSnap.exists()) {
-            const priv = privSnap.data() as ExamTestPrivateConfig;
-            const qSnap = await getDocs(collection(db, 'tests', testDoc.id, 'questions'));
-            const qTextMap = new Map<string, string>();
-            qSnap.forEach((qd) => {
-              const qdData = qd.data() as { questionId: string; questionText: string };
-              qTextMap.set(qdData.questionId, qdData.questionText);
-            });
-            const enrichedKeys: Record<string, unknown> = {};
-            for (const [kId, kVal] of Object.entries(priv.keys || {})) {
-              enrichedKeys[kId] = {
-                ...kVal,
-                questionText: qTextMap.get(kId) || '',
-              };
-            }
-            syncPayload.push({
-              testId: testDoc.id,
-              title: testData.title,
-              category: testData.category,
-              accessCode: priv.accessCode || '',
-              accessCodeHash: testData.accessCodeHash || '',
-              requireAccessCode: testData.requireAccessCode,
-              durationMinutes: testData.durationMinutes,
-              passingPercentage: testData.passingPercentage,
-              markingSettings: testData.markingSettings,
-              resultSettings: testData.resultSettings,
-              keys: enrichedKeys,
-            });
-          }
-        }
-      }
-
-      if (syncPayload.length > 0) {
-        await apiRequest('/api/admin/tests/sync-keys', {
-          method: 'POST',
-          body: { tests: syncPayload },
-        });
-      }
-
-      // Also commit any pending server-evaluated results into Firestore
-      const pending = await apiRequest<{ items: ExamResult[] }>('/api/admin/pending-evaluations');
-      if (pending.items && pending.items.length > 0) {
-        const committedIds: string[] = [];
-        const touchedProfiles = new Map<string, string>();
-        for (const item of pending.items) {
-          try {
-            await setDoc(doc(db, 'results', item.attemptId), {
-              ...item,
-              evaluatedAt: serverTimestamp(),
-              createdAt: serverTimestamp(),
-            });
-            await updateDoc(doc(db, 'attempts', item.attemptId), {
-              status: 'evaluated',
-              updatedAt: serverTimestamp(),
-            });
-            committedIds.push(item.attemptId);
-            if (item.studentProfileId) {
-              touchedProfiles.set(item.studentProfileId, item.studentUid || '');
-            } else if (item.studentUid) {
-              touchedProfiles.set(`uid:${item.studentUid}`, item.studentUid);
-            }
-          } catch (err) {
-            console.error('Failed committing pending result:', err);
-          }
-        }
-        for (const [key, fallbackUid] of touchedProfiles.entries()) {
-          try {
-            const isFallbackUid = key.startsWith('uid:');
-            const sRes = await getDocs(
-              isFallbackUid
-                ? query(collection(db, 'results'), where('studentUid', '==', fallbackUid), limit(100))
-                : query(collection(db, 'results'), where('studentProfileId', '==', key), limit(100))
-            );
-            const scores = sRes.docs.map((d) => (d.data() as ExamResult).percentage);
-            if (scores.length > 0) {
-              const avg = Number((scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(2));
-              const best = Number(Math.max(...scores).toFixed(2));
-              if (!isFallbackUid) {
-                const sDocs = await getDocs(
-                  query(collection(db, 'students'), where('profileId', '==', key), limit(10))
-                );
-                const active = sDocs.docs.filter(
-                  (d) => (d.data() as StudentAccount).status !== 'superseded'
-                );
-                const targets = active.length > 0 ? active : sDocs.docs;
-                for (const td of targets) {
-                  await updateDoc(td.ref, {
-                    totalAttempts: scores.length,
-                    averageScore: avg,
-                    bestScore: best,
-                    updatedAt: serverTimestamp(),
-                  });
-                }
-              } else if (fallbackUid) {
-                await updateDoc(doc(db, 'students', fallbackUid), {
-                  totalAttempts: scores.length,
-                  averageScore: avg,
-                  bestScore: best,
-                  updatedAt: serverTimestamp(),
-                });
-              }
-            }
-          } catch (err) {
-            console.warn('Failed updating aggregate student stats:', err);
-          }
-        }
-        if (committedIds.length > 0) {
-          await apiRequest('/api/admin/pending-evaluations/ack', {
-            method: 'POST',
-            body: { attemptIds: committedIds },
-          });
-        }
-      }
+      await sealUnsealedPublishedTests();
+      await autoEvaluatePendingAttempts(user.uid, user.email || PRIMARY_ADMIN_EMAIL);
     } catch (err) {
-      console.warn('Admin server sync skipped or incomplete:', err);
+      console.warn('Admin auto-sync skipped:', err);
     }
   }, []);
 
@@ -252,7 +133,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setStudentProfile(null);
           setAuthError(null);
           setAuthReady(true);
-          void syncPublishedTestsToServer();
+          void syncAndAutoEvaluateAdmin(user);
           return;
         }
 
@@ -302,7 +183,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setAuthReady(true);
       }
     },
-    [syncPublishedTestsToServer]
+    [syncAndAutoEvaluateAdmin]
   );
 
   useEffect(() => {
@@ -349,7 +230,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           const createMsg = createErr instanceof Error ? createErr.message : String(createErr);
           if (createMsg.includes('auth/email-already-in-use')) {
             throw new Error(
-              'Incorrect password for abhiramtekulapalli@gmail.com, or this account does not have a password set yet. Click "Send Password Reset Email" below to set your password and verify your email.'
+              `Incorrect password for ${cleanEmail}, or this account does not have a password set yet. Click "Send Password Reset Email" below to set your password and verify your email.`
             );
           }
           throw createErr;

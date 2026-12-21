@@ -23,7 +23,13 @@ import {
   OperationType,
   storage,
 } from '../lib/firebase';
-import { makeSyntheticAuthEmail, normalizeUsername, sha256Hex } from '../lib/utils';
+import {
+  isResultReleased,
+  makeSyntheticAuthEmail,
+  normalizeUsername,
+  sha256Hex,
+  timestampToMs,
+} from '../lib/utils';
 import type {
   AuditLog,
   ExamAttempt,
@@ -104,15 +110,26 @@ export async function createStudentAccount(params: {
   adminLabel: string;
 }): Promise<{ student: StudentAccount; username: string; tempPassword: string }> {
   const cleanName = params.displayName.trim();
-  if (!cleanName) {
-    throw new Error('Student full name is required.');
+  if (!cleanName || cleanName.length > 120) {
+    throw new Error('Student full name must be between 1 and 120 characters.');
   }
   const cleanUsername = normalizeUsername(params.username);
   if (cleanUsername.length < 2) {
     throw new Error('Username must be at least 2 alphanumeric characters.');
   }
+  const cleanEmail = (params.contactEmail || '').trim();
+  if (cleanEmail.length > 200) {
+    throw new Error('Contact email must not exceed 200 characters.');
+  }
+  const cleanPhone = (params.phone || '').trim();
+  if (cleanPhone.length > 40) {
+    throw new Error('Phone number must not exceed 40 characters.');
+  }
+  const cleanGroup = (params.group || 'General').trim() || 'General';
+  if (cleanGroup.length > 80) {
+    throw new Error('Group name must not exceed 80 characters.');
+  }
 
-  // Check uniqueness in usernameDirectory
   const existingDir = await getDoc(doc(db, 'usernameDirectory', cleanUsername));
   if (existingDir.exists()) {
     throw new Error(`Username "${cleanUsername}" is already assigned.`);
@@ -138,10 +155,10 @@ export async function createStudentAccount(params: {
     uid: newUid,
     profileId,
     username: cleanUsername,
-    displayName: params.displayName.trim().slice(0, 120),
-    contactEmail: (params.contactEmail || '').trim().slice(0, 200),
-    phone: (params.phone || '').trim().slice(0, 40),
-    group: (params.group || 'General').trim().slice(0, 80),
+    displayName: cleanName,
+    contactEmail: cleanEmail,
+    phone: cleanPhone,
+    group: cleanGroup,
     status: 'active',
     mustChangePassword: true,
     totalAttempts: 0,
@@ -175,7 +192,7 @@ export async function createStudentAccount(params: {
     action: 'STUDENT_CREATED',
     targetType: 'student',
     targetId: newUid,
-    details: `Created student account ${cleanUsername} (${params.displayName}).`,
+    details: `Created student account ${cleanUsername} (${cleanName}).`,
   });
 
   return { student: studentDoc, username: cleanUsername, tempPassword: params.tempPassword };
@@ -206,7 +223,7 @@ export async function updateStudentDetails(
       action: 'STUDENT_UPDATED',
       targetType: 'student',
       targetId: uid,
-      details: `Updated student profile for ${updates.displayName}.`,
+      details: `Updated student profile for ${cleanName}.`,
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `students/${uid}`);
@@ -425,7 +442,6 @@ export async function bulkImportQuestions(
   adminLabel: string,
   onProgress?: (done: number, total: number) => void
 ): Promise<void> {
-  // 2 writes per question -> chunk at 150 questions (300 ops) < 500 batch limit
   const CHUNK_SIZE = 150;
   let completed = 0;
 
@@ -506,7 +522,138 @@ export async function uploadQuestionImage(file: File, questionId: string): Promi
   return getDownloadURL(storageRef);
 }
 
-// --- TESTS ---
+// --- TESTS & SEALED KEYS ---
+
+async function requestSealedKeysToken(payload: {
+  testId: string;
+  title: string;
+  category: string;
+  durationMinutes: number;
+  passingPercentage: number;
+  markingSettings: ExamTest['markingSettings'];
+  resultSettings: ExamTest['resultSettings'];
+  keys: Record<
+    string,
+    {
+      questionType: QuestionWithKey['questionType'];
+      marks: number;
+      negativeMarks: number;
+      correctOptions: string[];
+      explanation: string;
+      questionText?: string;
+    }
+  >;
+}): Promise<string> {
+  try {
+    const res = await apiRequest<{ sealedKeysToken: string }>('/api/admin/seal-keys', {
+      method: 'POST',
+      body: payload,
+    });
+    return typeof res.sealedKeysToken === 'string' && res.sealedKeysToken.length <= 500000
+      ? res.sealedKeysToken
+      : '';
+  } catch {
+    return '';
+  }
+}
+
+async function buildEnrichedKeysForTest(testId: string): Promise<
+  Record<
+    string,
+    {
+      questionType: QuestionWithKey['questionType'];
+      marks: number;
+      negativeMarks: number;
+      correctOptions: string[];
+      explanation: string;
+      questionText?: string;
+    }
+  >
+> {
+  const [privSnap, qSnap] = await Promise.all([
+    getDoc(doc(db, 'tests', testId, 'private', 'answerKeys')).catch(() => null),
+    getDocs(collection(db, 'tests', testId, 'questions')).catch(() => null),
+  ]);
+  const qTextMap = new Map<string, ExamTestQuestion>();
+  qSnap?.forEach((d) => {
+    const q = d.data() as ExamTestQuestion;
+    qTextMap.set(q.questionId, q);
+  });
+
+  const enriched: Record<
+    string,
+    {
+      questionType: QuestionWithKey['questionType'];
+      marks: number;
+      negativeMarks: number;
+      correctOptions: string[];
+      explanation: string;
+      questionText?: string;
+    }
+  > = {};
+
+  if (privSnap && privSnap.exists()) {
+    const priv = privSnap.data() as ExamTestPrivateConfig;
+    for (const [qId, kVal] of Object.entries(priv.keys || {})) {
+      enriched[qId] = {
+        ...kVal,
+        questionText: qTextMap.get(qId)?.questionText || '',
+      };
+    }
+  } else {
+    for (const [qId, qItem] of qTextMap.entries()) {
+      const kSnap = await getDoc(doc(db, 'questionKeys', qId)).catch(() => null);
+      if (kSnap && kSnap.exists()) {
+        const k = kSnap.data() as QuestionKey;
+        enriched[qId] = {
+          questionType: qItem.questionType,
+          marks: Number(qItem.marks),
+          negativeMarks: Number(qItem.negativeMarks),
+          correctOptions: k.correctOptions || [],
+          explanation: k.explanation || '',
+          questionText: qItem.questionText || '',
+        };
+      }
+    }
+  }
+  return enriched;
+}
+
+export async function sealUnsealedPublishedTests(): Promise<void> {
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'tests'),
+        where('status', 'in', ['published', 'active', 'completed']),
+        limit(100)
+      )
+    );
+    for (const d of snap.docs) {
+      const test = d.data() as ExamTest;
+      if (test.sealedKeysToken) continue;
+      const keys = await buildEnrichedKeysForTest(test.id);
+      if (Object.keys(keys).length === 0) continue;
+      const sealedKeysToken = await requestSealedKeysToken({
+        testId: test.id,
+        title: test.title,
+        category: test.category,
+        durationMinutes: test.durationMinutes,
+        passingPercentage: test.passingPercentage,
+        markingSettings: test.markingSettings,
+        resultSettings: test.resultSettings,
+        keys,
+      });
+      if (sealedKeysToken) {
+        await updateDoc(d.ref, {
+          sealedKeysToken,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    }
+  } catch (err) {
+    console.warn('Seal unsealed tests skipped:', err);
+  }
+}
 
 export async function fetchAllTests(max = 100): Promise<ExamTest[]> {
   try {
@@ -587,15 +734,19 @@ export async function saveTest(params: {
       ? await sha256Hex(`${test.id}:${cleanCode}`)
       : '';
 
-  const testPayload = {
-    ...test,
-    accessCodeHash,
-    questionIds: selectedQuestions.map((q) => q.id),
-    questionCount: selectedQuestions.length,
-    updatedAt: serverTimestamp(),
-  };
-
   const keysBundle: ExamTestPrivateConfig['keys'] = {};
+  const enrichedKeys: Record<
+    string,
+    {
+      questionType: QuestionWithKey['questionType'];
+      marks: number;
+      negativeMarks: number;
+      correctOptions: string[];
+      explanation: string;
+      questionText?: string;
+    }
+  > = {};
+
   for (const q of selectedQuestions) {
     keysBundle[q.id] = {
       questionType: q.questionType,
@@ -604,7 +755,31 @@ export async function saveTest(params: {
       correctOptions: q.correctOptions,
       explanation: q.explanation || '',
     };
+    enrichedKeys[q.id] = {
+      ...keysBundle[q.id],
+      questionText: q.questionText,
+    };
   }
+
+  const sealedKeysToken = await requestSealedKeysToken({
+    testId: test.id,
+    title: test.title,
+    category: test.category,
+    durationMinutes: test.durationMinutes,
+    passingPercentage: test.passingPercentage,
+    markingSettings: test.markingSettings,
+    resultSettings: test.resultSettings,
+    keys: enrichedKeys,
+  });
+
+  const testPayload = {
+    ...test,
+    accessCodeHash,
+    sealedKeysToken,
+    questionIds: selectedQuestions.map((q) => q.id),
+    questionCount: selectedQuestions.length,
+    updatedAt: serverTimestamp(),
+  };
 
   try {
     type BatchOp =
@@ -672,37 +847,6 @@ export async function saveTest(params: {
     handleFirestoreError(err, OperationType.WRITE, `tests/${test.id}`);
   }
 
-  // Sync published/active test keys to server scoring engine
-  if (['published', 'active', 'completed'].includes(test.status)) {
-    const enrichedKeys: Record<string, unknown> = {};
-    for (const q of selectedQuestions) {
-      enrichedKeys[q.id] = {
-        ...keysBundle[q.id],
-        questionText: q.questionText,
-      };
-    }
-    await apiRequest('/api/admin/tests/sync-keys', {
-      method: 'POST',
-      body: {
-        tests: [
-          {
-            testId: test.id,
-            title: test.title,
-            category: test.category,
-            accessCode: cleanCode,
-            accessCodeHash,
-            requireAccessCode: test.requireAccessCode,
-            durationMinutes: test.durationMinutes,
-            passingPercentage: test.passingPercentage,
-            markingSettings: test.markingSettings,
-            resultSettings: test.resultSettings,
-            keys: enrichedKeys,
-          },
-        ],
-      },
-    }).catch(() => {});
-  }
-
   await writeAuditLog({
     actorUid: adminUid,
     actorLabel: adminLabel,
@@ -721,45 +865,29 @@ export async function updateTestStatus(
   adminLabel: string
 ): Promise<void> {
   try {
-    await updateDoc(doc(db, 'tests', test.id), {
-      status: nextStatus,
-      updatedAt: serverTimestamp(),
-    });
-    if (['published', 'active', 'completed'].includes(nextStatus)) {
-      const priv = await fetchTestPrivateConfig(test.id);
-      const qSnap = await getDocs(collection(db, 'tests', test.id, 'questions'));
-      const qTextMap = new Map<string, string>();
-      qSnap.forEach((d) => {
-        const q = d.data() as ExamTestQuestion;
-        qTextMap.set(q.questionId, q.questionText);
-      });
-      if (priv) {
-        const enrichedKeys: Record<string, unknown> = {};
-        for (const [kId, kVal] of Object.entries(priv.keys || {})) {
-          enrichedKeys[kId] = { ...kVal, questionText: qTextMap.get(kId) || '' };
-        }
-        await apiRequest('/api/admin/tests/sync-keys', {
-          method: 'POST',
-          body: {
-            tests: [
-              {
-                testId: test.id,
-                title: test.title,
-                category: test.category,
-                accessCode: priv.accessCode || '',
-                accessCodeHash: test.accessCodeHash || '',
-                requireAccessCode: test.requireAccessCode,
-                durationMinutes: test.durationMinutes,
-                passingPercentage: test.passingPercentage,
-                markingSettings: test.markingSettings,
-                resultSettings: test.resultSettings,
-                keys: enrichedKeys,
-              },
-            ],
-          },
-        }).catch(() => {});
+    let sealedKeysToken = test.sealedKeysToken || '';
+    if (['published', 'active', 'completed'].includes(nextStatus) && !sealedKeysToken) {
+      const keys = await buildEnrichedKeysForTest(test.id);
+      if (Object.keys(keys).length > 0) {
+        sealedKeysToken = await requestSealedKeysToken({
+          testId: test.id,
+          title: test.title,
+          category: test.category,
+          durationMinutes: test.durationMinutes,
+          passingPercentage: test.passingPercentage,
+          markingSettings: test.markingSettings,
+          resultSettings: test.resultSettings,
+          keys,
+        });
       }
     }
+
+    await updateDoc(doc(db, 'tests', test.id), {
+      status: nextStatus,
+      ...(sealedKeysToken ? { sealedKeysToken } : {}),
+      updatedAt: serverTimestamp(),
+    });
+
     await writeAuditLog({
       actorUid: adminUid,
       actorLabel: adminLabel,
@@ -779,6 +907,21 @@ export async function deleteTest(
   adminUid: string,
   adminLabel: string
 ): Promise<void> {
+  // Best-effort evaluate any pending attempts for this test before deleting its configuration
+  try {
+    const testAttemptsSnap = await getDocs(
+      query(collection(db, 'attempts'), where('testId', '==', test.id), limit(200))
+    );
+    for (const d of testAttemptsSnap.docs) {
+      const att = d.data() as ExamAttempt;
+      if (att.status === 'submitted' || att.status === 'auto_submitted') {
+        await evaluateAttemptAsAdmin(att, adminUid, adminLabel).catch(() => {});
+      }
+    }
+  } catch {
+    // Non-blocking pre-delete cleanup
+  }
+
   try {
     const qs = await getDocs(collection(db, 'tests', test.id, 'questions'));
     const deleteRefs = [
@@ -903,49 +1046,231 @@ export async function fetchLeaderboardForTest(testId: string): Promise<ExamResul
   }
 }
 
+async function recomputeStudentStats(profileId: string, fallbackUid: string): Promise<void> {
+  try {
+    const studentResultsSnap = await getDocs(
+      profileId
+        ? query(collection(db, 'results'), where('studentProfileId', '==', profileId), limit(100))
+        : query(collection(db, 'results'), where('studentUid', '==', fallbackUid), limit(100))
+    );
+    const scores = studentResultsSnap.docs.map((d) => (d.data() as ExamResult).percentage);
+    if (scores.length === 0) return;
+
+    const avg = Number((scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(2));
+    const best = Number(Math.max(...scores).toFixed(2));
+
+    if (profileId) {
+      const studentDocsSnap = await getDocs(
+        query(collection(db, 'students'), where('profileId', '==', profileId), limit(10))
+      );
+      const activeDocs = studentDocsSnap.docs.filter(
+        (d) => (d.data() as StudentAccount).status !== 'superseded'
+      );
+      const targetDocs = activeDocs.length > 0 ? activeDocs : studentDocsSnap.docs;
+      for (const sDoc of targetDocs) {
+        await updateDoc(sDoc.ref, {
+          totalAttempts: scores.length,
+          averageScore: avg,
+          bestScore: best,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    } else if (fallbackUid) {
+      await updateDoc(doc(db, 'students', fallbackUid), {
+        totalAttempts: scores.length,
+        averageScore: avg,
+        bestScore: best,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+  } catch (err) {
+    console.warn('Aggregate student stats update skipped:', err);
+  }
+}
+
+async function commitEvaluatedResult(
+  attempt: ExamAttempt,
+  resultPayload: ExamResult,
+  adminUid: string,
+  adminLabel: string
+): Promise<ExamResult> {
+  const firestoreResult: ExamResult = {
+    ...resultPayload,
+    evaluatedAt: serverTimestamp(),
+    createdAt: serverTimestamp(),
+  };
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'results', attempt.id), firestoreResult);
+    batch.update(doc(db, 'attempts', attempt.id), {
+      status: 'evaluated',
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+
+    await recomputeStudentStats(attempt.studentProfileId || '', attempt.studentUid);
+
+    await writeAuditLog({
+      actorUid: adminUid,
+      actorLabel: adminLabel,
+      actorRole: 'admin',
+      action: 'ATTEMPT_EVALUATED',
+      targetType: 'attempt',
+      targetId: attempt.id,
+      details: `Evaluated ${attempt.studentUsername} on "${resultPayload.testTitle}" (${resultPayload.obtainedMarks}/${resultPayload.totalMarks}).`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `results/${attempt.id}`);
+  }
+
+  return firestoreResult;
+}
+
 export async function evaluateAttemptAsAdmin(
   attempt: ExamAttempt,
   adminUid: string,
   adminLabel: string
 ): Promise<ExamResult> {
-  const [testSnap, privSnap, qSnap] = await Promise.all([
-    getDoc(doc(db, 'tests', attempt.testId)),
-    getDoc(doc(db, 'tests', attempt.testId, 'private', 'answerKeys')),
-    getDocs(collection(db, 'tests', attempt.testId, 'questions')),
-  ]);
-
-  if (!testSnap.exists() || !privSnap.exists()) {
-    throw new Error('Test configuration or answer keys not found.');
+  // 1. Check if a result document already exists and repair stale attempt status
+  const existingResultSnap = await getDoc(doc(db, 'results', attempt.id)).catch(() => null);
+  if (existingResultSnap && existingResultSnap.exists()) {
+    const existingResult = existingResultSnap.data() as ExamResult;
+    if (attempt.status !== 'evaluated') {
+      await updateDoc(doc(db, 'attempts', attempt.id), {
+        status: 'evaluated',
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+    return existingResult;
   }
 
-  const test = testSnap.data() as ExamTest;
-  const priv = privSnap.data() as ExamTestPrivateConfig;
-  const qTextMap = new Map<string, string>();
-  qSnap.forEach((d) => {
+  // 2. If the attempt carries a server-sealed evaluation token, verify & commit directly
+  if (attempt.sealedResultToken) {
+    try {
+      const verified = await apiRequest<{ result: ExamResult }>('/api/exam/verify-result', {
+        method: 'POST',
+        body: { attemptId: attempt.id, sealedResultToken: attempt.sealedResultToken },
+      });
+      if (verified?.result) {
+        return await commitEvaluatedResult(attempt, verified.result, adminUid, adminLabel);
+      }
+    } catch {
+      // Fall back to Firestore key reconstruction below
+    }
+  }
+
+  // 3. Reconstruct evaluation configuration from test document + private keys + questionBank fallback
+  const [testSnap, privSnap, qSnap] = await Promise.all([
+    getDoc(doc(db, 'tests', attempt.testId)).catch(() => null),
+    getDoc(doc(db, 'tests', attempt.testId, 'private', 'answerKeys')).catch(() => null),
+    getDocs(collection(db, 'tests', attempt.testId, 'questions')).catch(() => null),
+  ]);
+
+  const test: Partial<ExamTest> =
+    testSnap && testSnap.exists()
+      ? (testSnap.data() as ExamTest)
+      : {
+          id: attempt.testId,
+          title: attempt.testTitle || 'Examination',
+          category: 'General',
+          durationMinutes: 60,
+          passingPercentage: 40,
+          markingSettings: {
+            passingPercentage: 40,
+            multipleSelectScoring: 'all_or_nothing',
+            floorAtZero: true,
+          },
+          resultSettings: {
+            displayResultsImmediately: false,
+            releaseAt: '',
+            showCorrectAnswers: false,
+            showExplanations: false,
+            showLeaderboard: false,
+            leaderboardAfterAllSubmitted: false,
+          },
+        };
+
+  const qMap = new Map<string, ExamTestQuestion>();
+  qSnap?.forEach((d) => {
     const q = d.data() as ExamTestQuestion;
-    qTextMap.set(q.questionId, q.questionText);
+    qMap.set(q.questionId, q);
   });
+
+  const privKeys: ExamTestPrivateConfig['keys'] =
+    privSnap && privSnap.exists() ? { ...((privSnap.data() as ExamTestPrivateConfig).keys || {}) } : {};
+
+  const questionIds =
+    attempt.questionOrder && attempt.questionOrder.length > 0
+      ? attempt.questionOrder
+      : Object.keys(privKeys);
+
+  // Fallback recovery from questionKeys / questionBank when private/answerKeys or test is missing
+  const missingKeyIds = questionIds.filter((qId) => !privKeys[qId]);
+  if (missingKeyIds.length > 0) {
+    await Promise.all(
+      missingKeyIds.map(async (qId) => {
+        const [kSnap, qbSnap] = await Promise.all([
+          getDoc(doc(db, 'questionKeys', qId)).catch(() => null),
+          qMap.has(qId) ? Promise.resolve(null) : getDoc(doc(db, 'questionBank', qId)).catch(() => null),
+        ]);
+        const tQ = qMap.get(qId);
+        const qbQ = qbSnap && qbSnap.exists() ? (qbSnap.data() as QuestionBankItem) : null;
+        const sourceQ = tQ || qbQ;
+        if (kSnap && kSnap.exists() && sourceQ) {
+          const k = kSnap.data() as QuestionKey;
+          privKeys[qId] = {
+            questionType: sourceQ.questionType,
+            marks: Number(sourceQ.marks) || 1,
+            negativeMarks: Number(sourceQ.negativeMarks) || 0,
+            correctOptions: k.correctOptions || [],
+            explanation: k.explanation || '',
+          };
+          if (!tQ && qbQ) {
+            qMap.set(qId, {
+              questionId: qbQ.id,
+              orderIndex: 0,
+              questionText: qbQ.questionText,
+              questionType: qbQ.questionType,
+              options: qbQ.options,
+              marks: qbQ.marks,
+              negativeMarks: qbQ.negativeMarks,
+              difficulty: qbQ.difficulty,
+              topic: qbQ.topic,
+              imageUrl: qbQ.imageUrl,
+            });
+          }
+        }
+      })
+    );
+  }
+
+  const recoverableIds = questionIds.filter((qId) => Boolean(privKeys[qId]));
+  if (recoverableIds.length === 0) {
+    throw new Error(
+      'Unrecoverable attempt: the examination and all of its source questions were permanently deleted.'
+    );
+  }
 
   let totalMarks = 0;
   let obtainedMarks = 0;
   let correctCount = 0;
   let incorrectCount = 0;
   let unansweredCount = 0;
-
-  const qIds = attempt.questionOrder.length > 0 ? attempt.questionOrder : Object.keys(priv.keys);
   const breakdown = [];
 
-  for (const qId of qIds) {
-    const keyItem = priv.keys[qId];
-    if (!keyItem) continue;
+  for (const qId of recoverableIds) {
+    const keyItem = privKeys[qId];
     const maxMarks = Number(keyItem.marks) || 0;
     const negMarks = Number(keyItem.negativeMarks) || 0;
     totalMarks += maxMarks;
 
-    const rawSel = Array.isArray(attempt.answers[qId]) ? attempt.answers[qId] : [];
-    const selected = Array.from(new Set(rawSel.map((s) => String(s).trim().toUpperCase()))).sort();
+    const rawSel = Array.isArray(attempt.answers?.[qId]) ? attempt.answers[qId] : [];
+    const selected = Array.from(
+      new Set(rawSel.map((s) => String(s).trim().toUpperCase()).filter(Boolean))
+    ).sort();
     const correct = Array.from(
-      new Set((keyItem.correctOptions || []).map((s) => String(s).trim().toUpperCase()))
+      new Set((keyItem.correctOptions || []).map((s) => String(s).trim().toUpperCase()).filter(Boolean))
     ).sort();
 
     const isUnanswered = selected.length === 0;
@@ -956,7 +1281,9 @@ export async function evaluateAttemptAsAdmin(
       unansweredCount += 1;
     } else if (keyItem.questionType === 'multiple_select') {
       const exact =
-        selected.length === correct.length && selected.every((v, idx) => v === correct[idx]);
+        correct.length > 0 &&
+        selected.length === correct.length &&
+        selected.every((v, idx) => v === correct[idx]);
       if (exact) {
         isCorrect = true;
         correctCount += 1;
@@ -969,7 +1296,12 @@ export async function evaluateAttemptAsAdmin(
         } else {
           const ratio = correct.length > 0 ? selected.length / correct.length : 0;
           marksAwarded = Number((maxMarks * ratio).toFixed(2));
-          incorrectCount += 1;
+          if (ratio === 1) {
+            isCorrect = true;
+            correctCount += 1;
+          } else {
+            incorrectCount += 1;
+          }
         }
       } else {
         incorrectCount += 1;
@@ -990,7 +1322,7 @@ export async function evaluateAttemptAsAdmin(
     obtainedMarks += marksAwarded;
     breakdown.push({
       questionId: qId,
-      questionText: qTextMap.get(qId) || '',
+      questionText: qMap.get(qId)?.questionText || '',
       questionType: keyItem.questionType,
       selectedOptions: selected,
       correctOptions: correct,
@@ -1006,35 +1338,36 @@ export async function evaluateAttemptAsAdmin(
   obtainedMarks = Number(obtainedMarks.toFixed(2));
   totalMarks = Number(totalMarks.toFixed(2));
 
-  const pct = totalMarks > 0 ? Number(Math.max(0, Math.min(100, (obtainedMarks / totalMarks) * 100)).toFixed(2)) : 0;
+  const pct =
+    totalMarks > 0
+      ? Number(Math.max(0, Math.min(100, (obtainedMarks / totalMarks) * 100)).toFixed(2))
+      : 0;
   const attemptedCount = correctCount + incorrectCount;
-  const accuracy = attemptedCount > 0 ? Number(((correctCount / attemptedCount) * 100).toFixed(2)) : 0;
+  const accuracy =
+    attemptedCount > 0 ? Number(((correctCount / attemptedCount) * 100).toFixed(2)) : 0;
   const passed = pct >= (test.markingSettings?.passingPercentage ?? test.passingPercentage ?? 40);
 
   const startedMs =
     typeof attempt.startedAtMs === 'number' && attempt.startedAtMs > 0
       ? attempt.startedAtMs
-      : attempt.startedAt &&
-          typeof (attempt.startedAt as { toMillis?: () => number }).toMillis === 'function'
-        ? (attempt.startedAt as { toMillis: () => number }).toMillis()
-        : Date.now();
+      : timestampToMs(attempt.startedAt) || Date.now();
   const submittedMs =
-    attempt.submittedAt &&
-    typeof (attempt.submittedAt as { toMillis?: () => number }).toMillis === 'function'
-      ? (attempt.submittedAt as { toMillis: () => number }).toMillis()
-      : attempt.expiresAtMs > startedMs
-        ? Math.min(Date.now(), attempt.expiresAtMs)
-        : Date.now();
+    timestampToMs(attempt.submittedAt) ||
+    (attempt.expiresAtMs > startedMs ? Math.min(Date.now(), attempt.expiresAtMs) : Date.now());
   const rawSeconds = Math.max(0, Math.round((submittedMs - startedMs) / 1000));
   const maxDurationSeconds = Math.max(0, Math.round((Number(test.durationMinutes) || 0) * 60));
   const timeTakenSeconds =
     maxDurationSeconds > 0 ? Math.min(maxDurationSeconds, rawSeconds) : rawSeconds;
 
+  const released = Boolean(test.resultSettings?.displayResultsImmediately);
+  const releaseAtIso = test.resultSettings?.releaseAt || '';
+  const releaseReady = isResultReleased(released, releaseAtIso);
+
   const resultPayload: ExamResult = {
     attemptId: attempt.id,
-    testId: test.id,
-    testTitle: test.title,
-    testCategory: test.category,
+    testId: test.id || attempt.testId,
+    testTitle: test.title || attempt.testTitle || 'Examination',
+    testCategory: test.category || 'General',
     studentUid: attempt.studentUid,
     studentProfileId: attempt.studentProfileId,
     studentUsername: attempt.studentUsername,
@@ -1052,78 +1385,70 @@ export async function evaluateAttemptAsAdmin(
     submissionReason: attempt.submissionReason || 'MANUAL',
     violationCount: attempt.violationCount || 0,
     questionBreakdown: breakdown,
-    released: Boolean(test.resultSettings?.displayResultsImmediately),
-    releaseAtIso: test.resultSettings?.releaseAt || '',
+    released,
+    releaseAtIso,
     showLeaderboard: Boolean(test.resultSettings?.showLeaderboard),
-    leaderboardPublished:
-      Boolean(test.resultSettings?.displayResultsImmediately) &&
-      Boolean(test.resultSettings?.showLeaderboard),
+    leaderboardPublished: releaseReady && Boolean(test.resultSettings?.showLeaderboard),
     showCorrectAnswers: Boolean(test.resultSettings?.showCorrectAnswers),
     showExplanations: Boolean(test.resultSettings?.showExplanations),
-    evaluatedAt: serverTimestamp(),
-    createdAt: serverTimestamp(),
   };
 
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'results', attempt.id), resultPayload);
-    batch.update(doc(db, 'attempts', attempt.id), {
-      status: 'evaluated',
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
+  return commitEvaluatedResult(attempt, resultPayload, adminUid, adminLabel);
+}
 
-    // Recompute student's aggregate stats from results using studentProfileId so history survives password resets
-    const profileId = attempt.studentProfileId || '';
-    const studentResultsSnap = await getDocs(
-      profileId
-        ? query(collection(db, 'results'), where('studentProfileId', '==', profileId), limit(100))
-        : query(collection(db, 'results'), where('studentUid', '==', attempt.studentUid), limit(100))
-    );
-    const scores = studentResultsSnap.docs.map((d) => (d.data() as ExamResult).percentage);
-    if (scores.length > 0) {
-      const avg = Number((scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(2));
-      const best = Number(Math.max(...scores).toFixed(2));
-      if (profileId) {
-        const studentDocsSnap = await getDocs(
-          query(collection(db, 'students'), where('profileId', '==', profileId), limit(10))
-        );
-        const activeDocs = studentDocsSnap.docs.filter(
-          (d) => (d.data() as StudentAccount).status !== 'superseded'
-        );
-        const targetDocs = activeDocs.length > 0 ? activeDocs : studentDocsSnap.docs;
-        for (const sDoc of targetDocs) {
-          await updateDoc(sDoc.ref, {
-            totalAttempts: scores.length,
-            averageScore: avg,
-            bestScore: best,
-            updatedAt: serverTimestamp(),
-          });
-        }
-      } else {
-        await updateDoc(doc(db, 'students', attempt.studentUid), {
-          totalAttempts: scores.length,
-          averageScore: avg,
-          bestScore: best,
-          updatedAt: serverTimestamp(),
-        }).catch(() => {});
+let pendingAutoEvalRun: Promise<{
+  evaluatedCount: number;
+  failed: { attempt: ExamAttempt; reason: string }[];
+}> | null = null;
+
+export async function autoEvaluatePendingAttempts(
+  adminUid: string,
+  adminLabel: string
+): Promise<{ evaluatedCount: number; failed: { attempt: ExamAttempt; reason: string }[] }> {
+  if (pendingAutoEvalRun) return pendingAutoEvalRun;
+
+  pendingAutoEvalRun = (async () => {
+    let evaluatedCount = 0;
+    const failed: { attempt: ExamAttempt; reason: string }[] = [];
+    const pending = await fetchPendingAttempts(200);
+    for (const att of pending) {
+      try {
+        await evaluateAttemptAsAdmin(att, adminUid, adminLabel);
+        evaluatedCount += 1;
+      } catch (err) {
+        failed.push({
+          attempt: att,
+          reason: err instanceof Error ? err.message : 'Unable to evaluate attempt.',
+        });
       }
     }
+    return { evaluatedCount, failed };
+  })().finally(() => {
+    pendingAutoEvalRun = null;
+  });
 
+  return pendingAutoEvalRun;
+}
+
+export async function deleteAttemptAsAdmin(
+  attemptId: string,
+  adminUid: string,
+  adminLabel: string
+): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'attempts', attemptId));
     await writeAuditLog({
       actorUid: adminUid,
       actorLabel: adminLabel,
       actorRole: 'admin',
-      action: 'ATTEMPT_EVALUATED',
+      action: 'ORPHAN_ATTEMPT_DELETED',
       targetType: 'attempt',
-      targetId: attempt.id,
-      details: `Evaluated ${attempt.studentUsername} on "${test.title}" (${obtainedMarks}/${totalMarks}).`,
+      targetId: attemptId,
+      details: `Removed unrecoverable pending attempt ${attemptId}.`,
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `results/${attempt.id}`);
+    handleFirestoreError(err, OperationType.DELETE, `attempts/${attemptId}`);
   }
-
-  return resultPayload;
 }
 
 export async function updateResultVisibility(

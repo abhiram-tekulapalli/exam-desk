@@ -1,16 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useParams } from 'react-router-dom';
 import { ArrowLeft, Check, Clock, Minus, X } from 'lucide-react';
 import { doc, getDoc } from 'firebase/firestore';
 import { useAuth } from '../../contexts/AuthContext';
 import { apiRequest } from '../../lib/api';
 import { db } from '../../lib/firebase';
-import { formatDurationSeconds } from '../../lib/utils';
+import { formatDurationSeconds, isResultReleased, timestampToMs } from '../../lib/utils';
 import { fetchAttemptsForStudent, fetchResultsForStudent } from '../../services/firestoreService';
 import type { ExamAttempt, ExamResult } from '../../types/exam';
 
 export function StudentResultPage() {
   const { attemptId } = useParams<{ attemptId: string }>();
+  const location = useLocation();
   const { firebaseUser, studentProfile } = useAuth();
   const [results, setResults] = useState<ExamResult[]>([]);
   const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
@@ -30,22 +31,49 @@ export function StudentResultPage() {
             getDoc(doc(db, 'results', attemptId)).catch(() => null),
             getDoc(doc(db, 'attempts', attemptId)).catch(() => null),
           ]);
-          if (attSnap && attSnap.exists()) {
-            setDetailAttempt(attSnap.data() as ExamAttempt);
-          }
+          const attData = attSnap && attSnap.exists() ? (attSnap.data() as ExamAttempt) : null;
+          setDetailAttempt(attData);
+
           if (resSnap && resSnap.exists()) {
             setDetailResult(resSnap.data() as ExamResult);
           } else {
-            // Check active server-side evaluation cache
-            try {
-              const cached = await apiRequest<{ result: ExamResult }>(
-                `/api/exam/result/${attemptId}`
-              );
-              if (cached.result) {
-                setDetailResult(cached.result);
+            const stateResult = (
+              location.state as { evaluatedResult?: ExamResult } | null
+            )?.evaluatedResult;
+            if (stateResult && stateResult.attemptId === attemptId) {
+              setDetailResult(stateResult);
+            } else {
+              let resolved: ExamResult | null = null;
+              try {
+                const raw = sessionStorage.getItem(`examdesk_result_${attemptId}`);
+                if (raw) {
+                  const parsed = JSON.parse(raw) as ExamResult;
+                  if (parsed?.attemptId === attemptId) resolved = parsed;
+                }
+              } catch {
+                // Ignore storage parsing errors
               }
-            } catch {
-              // Not yet evaluated
+
+              if (!resolved && attData?.sealedResultToken) {
+                try {
+                  const verified = await apiRequest<{ result: ExamResult }>(
+                    '/api/exam/verify-result',
+                    {
+                      method: 'POST',
+                      body: {
+                        attemptId,
+                        sealedResultToken: attData.sealedResultToken,
+                      },
+                    }
+                  );
+                  if (verified?.result) {
+                    resolved = verified.result;
+                  }
+                } catch {
+                  // Pending admin finalization
+                }
+              }
+              setDetailResult(resolved);
             }
           }
         } else {
@@ -53,22 +81,54 @@ export function StudentResultPage() {
             fetchResultsForStudent(firebaseUser.uid, studentProfile?.profileId),
             fetchAttemptsForStudent(firebaseUser.uid, studentProfile?.profileId),
           ]);
-          const toMs = (val: unknown): number => {
-            if (!val) return 0;
-            if (typeof (val as { toMillis?: () => number }).toMillis === 'function') {
-              return (val as { toMillis: () => number }).toMillis();
-            }
-            if (typeof val === 'string' || typeof val === 'number') {
-              const t = new Date(val).getTime();
-              return Number.isFinite(t) ? t : 0;
-            }
-            return 0;
-          };
-          r.sort(
-            (x, y) =>
-              toMs(y.evaluatedAt || y.createdAt) - toMs(x.evaluatedAt || x.createdAt)
+          const existingIds = new Set(r.map((item) => item.attemptId));
+          const unstoredWithToken = a.filter(
+            (att) =>
+              att.status !== 'in_progress' &&
+              !existingIds.has(att.id) &&
+              Boolean(att.sealedResultToken)
           );
-          setResults(r);
+
+          let mergedResults = [...r];
+          if (unstoredWithToken.length > 0) {
+            const verifiedList = await Promise.all(
+              unstoredWithToken.map(async (att) => {
+                try {
+                  const res = await apiRequest<{ result: ExamResult }>('/api/exam/verify-result', {
+                    method: 'POST',
+                    body: {
+                      attemptId: att.id,
+                      sealedResultToken: att.sealedResultToken,
+                    },
+                  });
+                  return res.result || null;
+                } catch {
+                  return null;
+                }
+              })
+            );
+            for (const item of verifiedList) {
+              if (item && !existingIds.has(item.attemptId)) {
+                mergedResults.push(item);
+                existingIds.add(item.attemptId);
+              }
+            }
+          }
+
+          const attemptTsMap = new Map<string, number>();
+          for (const att of a) {
+            attemptTsMap.set(
+              att.id,
+              timestampToMs(att.submittedAt) || att.startedAtMs || timestampToMs(att.startedAt)
+            );
+          }
+
+          mergedResults.sort(
+            (x, y) =>
+              (timestampToMs(y.evaluatedAt || y.createdAt) || attemptTsMap.get(y.attemptId) || 0) -
+              (timestampToMs(x.evaluatedAt || x.createdAt) || attemptTsMap.get(x.attemptId) || 0)
+          );
+          setResults(mergedResults);
           setAttempts(a);
         }
       } catch (err) {
@@ -78,7 +138,7 @@ export function StudentResultPage() {
       }
     };
     void load();
-  }, [attemptId, firebaseUser, studentProfile?.profileId]);
+  }, [attemptId, firebaseUser, location.state, studentProfile?.profileId]);
 
   if (loading) {
     return <div className="py-12 text-center text-xs text-neutral-500">Loading scorecard...</div>;
@@ -98,10 +158,7 @@ export function StudentResultPage() {
   // --- DETAIL VIEW FOR A SPECIFIC ATTEMPT ---
   if (attemptId) {
     const releaseWait =
-      detailResult &&
-      (!detailResult.released ||
-        (detailResult.releaseAtIso &&
-          new Date(detailResult.releaseAtIso).getTime() > Date.now()));
+      detailResult && !isResultReleased(detailResult.released, detailResult.releaseAtIso);
 
     if (!detailResult) {
       return (
@@ -332,9 +389,7 @@ export function StudentResultPage() {
               </tr>
             ) : (
               results.map((r) => {
-                const isReleased =
-                  r.released &&
-                  (!r.releaseAtIso || new Date(r.releaseAtIso).getTime() <= Date.now());
+                const isReleased = isResultReleased(r.released, r.releaseAtIso);
                 return (
                   <tr key={r.attemptId} className="hover:bg-neutral-50">
                     <td className="py-3 px-4 font-medium text-neutral-950">{r.testTitle}</td>

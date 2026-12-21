@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Clock } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { apiRequest } from '../../lib/api';
+import { isResultReleased, timestampToMs } from '../../lib/utils';
 import {
   fetchAttemptsForStudent,
   fetchPublishedTestsForStudent,
@@ -27,9 +29,39 @@ export function StudentDashboard() {
         fetchAttemptsForStudent(firebaseUser.uid, studentProfile.profileId),
         fetchResultsForStudent(firebaseUser.uid, studentProfile.profileId),
       ]);
+      const existingIds = new Set(r.map((item) => item.attemptId));
+      const sealedPending = a.filter(
+        (att) =>
+          att.status !== 'in_progress' &&
+          !existingIds.has(att.id) &&
+          Boolean(att.sealedResultToken)
+      );
+      let mergedResults = [...r];
+      if (sealedPending.length > 0) {
+        const verifiedList = await Promise.all(
+          sealedPending.map(async (att) => {
+            try {
+              const res = await apiRequest<{ result: ExamResult }>('/api/exam/verify-result', {
+                method: 'POST',
+                body: { attemptId: att.id, sealedResultToken: att.sealedResultToken },
+              });
+              return res.result || null;
+            } catch {
+              return null;
+            }
+          })
+        );
+        for (const item of verifiedList) {
+          if (item && !existingIds.has(item.attemptId)) {
+            mergedResults.push(item);
+            existingIds.add(item.attemptId);
+          }
+        }
+      }
+
       setTests(t);
       setAttempts(a);
-      setResults(r);
+      setResults(mergedResults);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load your assessments.');
     } finally {
@@ -42,23 +74,29 @@ export function StudentDashboard() {
   }, [load]);
 
   const releasedResults = useMemo(
-    () => results.filter((r) => r.released),
+    () => results.filter((r) => isResultReleased(r.released, r.releaseAtIso)),
     [results]
   );
+  const hasUnreleasedResults = results.length > releasedResults.length;
 
-  const avgScore = useMemo(() => {
-    if (releasedResults.length === 0) return studentProfile?.averageScore ?? 0;
-    return Number(
-      (
-        releasedResults.reduce((sum, r) => sum + r.percentage, 0) / releasedResults.length
-      ).toFixed(1)
-    );
-  }, [releasedResults, studentProfile]);
+  const avgScoreDisplay = useMemo(() => {
+    if (releasedResults.length > 0) {
+      const avg = Number(
+        (
+          releasedResults.reduce((sum, r) => sum + r.percentage, 0) / releasedResults.length
+        ).toFixed(1)
+      );
+      return `${avg}%`;
+    }
+    return hasUnreleasedResults ? '—' : '0%';
+  }, [releasedResults, hasUnreleasedResults]);
 
-  const bestScore = useMemo(() => {
-    if (releasedResults.length === 0) return studentProfile?.bestScore ?? 0;
-    return Number(Math.max(...releasedResults.map((r) => r.percentage)).toFixed(1));
-  }, [releasedResults, studentProfile]);
+  const bestScoreDisplay = useMemo(() => {
+    if (releasedResults.length > 0) {
+      return `${Number(Math.max(...releasedResults.map((r) => r.percentage)).toFixed(1))}%`;
+    }
+    return hasUnreleasedResults ? '—' : '0%';
+  }, [releasedResults, hasUnreleasedResults]);
 
   if (loading) {
     return (
@@ -108,11 +146,11 @@ export function StudentDashboard() {
         </div>
         <div className="bg-white p-4">
           <p className="text-[11px] text-neutral-500">Average Score</p>
-          <p className="text-2xl font-mono font-semibold tabular-nums mt-1">{avgScore}%</p>
+          <p className="text-2xl font-mono font-semibold tabular-nums mt-1">{avgScoreDisplay}</p>
         </div>
         <div className="bg-white p-4">
           <p className="text-[11px] text-neutral-500">Best Score</p>
-          <p className="text-2xl font-mono font-semibold tabular-nums mt-1">{bestScore}%</p>
+          <p className="text-2xl font-mono font-semibold tabular-nums mt-1">{bestScoreDisplay}</p>
         </div>
       </div>
 
@@ -128,20 +166,13 @@ export function StudentDashboard() {
             {tests.map((test) => {
               const testAttempts = attempts.filter((a) => a.testId === test.id);
               const inProgress = testAttempts.find((a) => a.status === 'in_progress');
-              const toMs = (val: unknown): number => {
-                if (!val) return 0;
-                if (typeof (val as { toMillis?: () => number }).toMillis === 'function') {
-                  return (val as { toMillis: () => number }).toMillis();
-                }
-                if (typeof val === 'string' || typeof val === 'number') {
-                  const t = new Date(val).getTime();
-                  return Number.isFinite(t) ? t : 0;
-                }
-                return 0;
-              };
               const completed = testAttempts
                 .filter((a) => a.status !== 'in_progress')
-                .sort((a, b) => toMs(b.submittedAt || b.startedAt) - toMs(a.submittedAt || a.startedAt));
+                .sort(
+                  (a, b) =>
+                    (timestampToMs(b.submittedAt || b.startedAt) || b.startedAtMs || 0) -
+                    (timestampToMs(a.submittedAt || a.startedAt) || a.startedAtMs || 0)
+                );
               const latestCompleted = completed[0];
               const canAttempt =
                 test.status !== 'completed' && completed.length < test.maxAttempts;

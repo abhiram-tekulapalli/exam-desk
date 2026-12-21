@@ -19,7 +19,13 @@ export function AdminLeaderboard() {
         const [t, r] = await Promise.all([fetchAllTests(100), fetchAllResults(300)]);
         setTests(t);
         setResults(r);
-        if (t.length > 0) setSelectedTestId(t[0].id);
+        const resultTestIds = new Set(r.map((res) => res.testId));
+        const firstWithResults = t.find((test) => resultTestIds.has(test.id));
+        if (firstWithResults) {
+          setSelectedTestId(firstWithResults.id);
+        } else {
+          setSelectedTestId('');
+        }
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Failed to load leaderboard.');
       } finally {

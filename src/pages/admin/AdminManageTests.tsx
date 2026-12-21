@@ -227,7 +227,7 @@ export function AdminManageTests() {
               Delete Examination?
             </h3>
             <p className="text-xs text-neutral-600 mb-5 leading-relaxed">
-              This will permanently remove{' '}
+              This will evaluate any submitted pending attempts and permanently remove{' '}
               <span className="font-medium text-neutral-950">{deletingTest.title}</span> and its
               attached configuration.
             </p>

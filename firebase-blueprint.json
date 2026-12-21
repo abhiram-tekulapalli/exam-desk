@@ -136,6 +136,7 @@
         "markingSettings": { "type": "object" },
         "resultSettings": { "type": "object" },
         "securitySettings": { "type": "object" },
+        "sealedKeysToken": { "type": "string", "maxLength": 500000 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -233,6 +234,7 @@
         "startedAtMs": { "type": "number" },
         "expiresAtMs": { "type": "number" },
         "timerSignature": { "type": "string", "maxLength": 256 },
+        "sealedResultToken": { "type": "string", "maxLength": 500000 },
         "startedAt": { "type": "string", "format": "date-time" },
         "submittedAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

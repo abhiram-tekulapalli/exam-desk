@@ -152,7 +152,7 @@ service cloud.firestore {
           'assignedStudentProfileIds', 'questionIds', 'questionCount',
           'requireAccessCode', 'accessCodeHash', 'questionSettings',
           'markingSettings', 'resultSettings', 'securitySettings',
-          'createdAt', 'updatedAt'
+          'sealedKeysToken', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
@@ -179,6 +179,7 @@ service cloud.firestore {
         && data.markingSettings is map
         && data.resultSettings is map
         && data.securitySettings is map
+        && (!('sealedKeysToken' in data) || (data.sealedKeysToken is string && data.sealedKeysToken.size() <= 500000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -229,7 +230,7 @@ service cloud.firestore {
           'questionOrder', 'optionOrderMap', 'answers', 'markedForReview',
           'visitedQuestions', 'violations', 'violationCount',
           'submissionReason', 'startedAtMs', 'expiresAtMs', 'timerSignature',
-          'startedAt', 'submittedAt', 'updatedAt'
+          'sealedResultToken', 'startedAt', 'submittedAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.testId)
@@ -255,6 +256,7 @@ service cloud.firestore {
         && (!('startedAtMs' in data) || (data.startedAtMs is number && data.startedAtMs > 0))
         && data.expiresAtMs is number && data.expiresAtMs > 0
         && data.timerSignature is string && data.timerSignature.size() <= 256
+        && (!('sealedResultToken' in data) || (data.sealedResultToken is string && data.sealedResultToken.size() <= 500000))
         && data.startedAt is timestamp
         && (!('submittedAt' in data) || data.submittedAt == null || data.submittedAt is timestamp)
         && data.updatedAt is timestamp;
@@ -516,8 +518,13 @@ service cloud.firestore {
             )
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'answers', 'markedForReview', 'visitedQuestions', 'violations',
-              'violationCount', 'status', 'submissionReason', 'submittedAt', 'updatedAt'
+              'violationCount', 'status', 'submissionReason', 'submittedAt',
+              'sealedResultToken', 'updatedAt'
             ])
+            && (
+              incoming().status in ['submitted', 'auto_submitted']
+              || !incoming().diff(existing()).affectedKeys().hasAny(['sealedResultToken'])
+            )
           )
         );
       allow delete: if isValidId(attemptId) && isAdmin();

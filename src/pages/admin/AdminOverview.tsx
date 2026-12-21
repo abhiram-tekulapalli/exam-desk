@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Area,
@@ -13,9 +13,9 @@ import {
 } from 'recharts';
 import { RefreshCw } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { formatTimestamp } from '../../lib/utils';
+import { formatTimestamp, timestampToMs } from '../../lib/utils';
 import {
-  evaluateAttemptAsAdmin,
+  autoEvaluatePendingAttempts,
   fetchAllAttempts,
   fetchAllResults,
   fetchAllTests,
@@ -37,10 +37,17 @@ export function AdminOverview() {
   const [evaluating, setEvaluating] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
+      if (firebaseUser) {
+        await autoEvaluatePendingAttempts(
+          firebaseUser.uid,
+          firebaseUser.email || 'admin'
+        );
+      }
+
       const [s, t, a, pending, r, l] = await Promise.all([
         fetchStudents(300),
         fetchAllTests(100),
@@ -60,19 +67,25 @@ export function AdminOverview() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [firebaseUser]);
 
   useEffect(() => {
     void loadData();
-  }, []);
+  }, [loadData]);
 
   const handleEvaluatePending = async () => {
     if (!firebaseUser || pendingAttempts.length === 0) return;
     setEvaluating(true);
     setErrorMsg(null);
     try {
-      for (const att of pendingAttempts) {
-        await evaluateAttemptAsAdmin(att, firebaseUser.uid, firebaseUser.email || 'admin');
+      const res = await autoEvaluatePendingAttempts(
+        firebaseUser.uid,
+        firebaseUser.email || 'admin'
+      );
+      if (res.failed.length > 0) {
+        setErrorMsg(
+          `${res.failed.length} submission(s) could not be recovered. Open Results to retry or remove orphaned entries.`
+        );
       }
       await loadData();
     } catch (err) {
@@ -148,21 +161,15 @@ export function AdminOverview() {
   const activityOverTime = useMemo(() => {
     const map = new Map<string, number>();
     for (const a of attempts) {
-      let day = 'Recent';
-      if (
-        a.startedAt &&
-        typeof (a.startedAt as { toDate?: () => Date }).toDate === 'function'
-      ) {
-        day = (a.startedAt as { toDate: () => Date })
-          .toDate()
-          .toISOString()
-          .slice(5, 10);
-      }
-      map.set(day, (map.get(day) || 0) + 1);
+      const ms = timestampToMs(a.startedAt) || a.startedAtMs || 0;
+      if (!ms) continue;
+      const isoDay = new Date(ms).toISOString().slice(0, 10);
+      map.set(isoDay, (map.get(isoDay) || 0) + 1);
     }
     return Array.from(map.entries())
+      .sort(([aDay], [bDay]) => aDay.localeCompare(bDay))
       .slice(-10)
-      .map(([date, attemptsCount]) => ({ date, attempts: attemptsCount }));
+      .map(([isoDay, attemptsCount]) => ({ date: isoDay.slice(5), attempts: attemptsCount }));
   }, [attempts]);
 
   if (loading) {
@@ -216,21 +223,29 @@ export function AdminOverview() {
         <div className="border border-neutral-950 bg-neutral-50 p-4 flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="text-sm font-medium text-neutral-950">
-              {pendingAttempts.length} submitted attempt{pendingAttempts.length > 1 ? 's' : ''}{' '}
-              awaiting official evaluation
+              {pendingAttempts.length} unresolved submission{pendingAttempts.length > 1 ? 's' : ''}{' '}
+              require attention
             </p>
             <p className="text-xs text-neutral-600">
-              Score submitted responses against isolated answer keys and update student records.
+              Automatic evaluation could not locate keys for these attempts. Retry or inspect them in Results.
             </p>
           </div>
-          <button
-            type="button"
-            disabled={evaluating}
-            onClick={() => void handleEvaluatePending()}
-            className="px-4 py-2 text-xs font-medium bg-neutral-950 text-white hover:bg-neutral-800 disabled:opacity-50 cursor-pointer"
-          >
-            {evaluating ? 'Evaluating...' : 'Evaluate Pending Attempts'}
-          </button>
+          <div className="flex items-center gap-2">
+            <Link
+              to="/admin/results"
+              className="px-3.5 py-2 text-xs font-medium border border-neutral-300 bg-white text-neutral-900 hover:bg-neutral-50"
+            >
+              Inspect in Results
+            </Link>
+            <button
+              type="button"
+              disabled={evaluating}
+              onClick={() => void handleEvaluatePending()}
+              className="px-4 py-2 text-xs font-medium bg-neutral-950 text-white hover:bg-neutral-800 disabled:opacity-50 cursor-pointer"
+            >
+              {evaluating ? 'Retrying...' : 'Retry Evaluation'}
+            </button>
+          </div>
         </div>
       )}
 

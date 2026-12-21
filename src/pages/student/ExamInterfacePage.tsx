@@ -31,6 +31,7 @@ import {
 } from '../../services/firestoreService';
 import type {
   ExamAttempt,
+  ExamResult,
   ExamTest,
   ExamTestQuestion,
   SubmissionReason,
@@ -303,7 +304,56 @@ export function ExamInterfacePage() {
 
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
 
-      const nextStatus = reason === 'MANUAL' ? 'submitted' : 'auto_submitted';
+      const startedAtMs =
+        typeof att.startedAtMs === 'number' && att.startedAtMs > 0
+          ? att.startedAtMs
+          : att.expiresAtMs - test.durationMinutes * 60_000;
+
+      let serverEvalStatus = 'pending_evaluation';
+      let effectiveReason: SubmissionReason = reason;
+      let sealedResultToken = '';
+      let evaluatedResult: ExamResult | undefined;
+
+      try {
+        const evalRes = await apiRequest<{
+          status: string;
+          submissionReason?: SubmissionReason;
+          sealedResultToken?: string;
+          result?: ExamResult;
+        }>('/api/exam/submit', {
+          method: 'POST',
+          body: {
+            attemptId: att.id,
+            testId: test.id,
+            sealedKeysToken: test.sealedKeysToken || '',
+            studentProfileId: studentProfile.profileId,
+            studentUsername: studentProfile.username,
+            studentName: studentProfile.displayName,
+            studentGroup: studentProfile.group || 'General',
+            startedAtMs,
+            expiresAtMs: att.expiresAtMs,
+            timerSignature: att.timerSignature,
+            questionOrder: att.questionOrder,
+            answers: answersRef.current,
+            submissionReason: reason,
+            violationCount: violationsRef.current.length,
+          },
+        });
+        serverEvalStatus = evalRes.status || 'pending_evaluation';
+        if (evalRes.submissionReason) {
+          effectiveReason = evalRes.submissionReason;
+        }
+        if (evalRes.sealedResultToken) {
+          sealedResultToken = evalRes.sealedResultToken;
+        }
+        if (evalRes.result) {
+          evaluatedResult = evalRes.result;
+        }
+      } catch (err) {
+        console.error('Server evaluation warning:', err);
+      }
+
+      const nextStatus = effectiveReason === 'MANUAL' ? 'submitted' : 'auto_submitted';
       try {
         await updateDoc(doc(db, 'attempts', att.id), {
           answers: answersRef.current,
@@ -312,7 +362,8 @@ export function ExamInterfacePage() {
           violations: violationsRef.current.slice(0, 100),
           violationCount: violationsRef.current.length,
           status: nextStatus,
-          submissionReason: reason,
+          submissionReason: effectiveReason,
+          ...(sealedResultToken ? { sealedResultToken } : {}),
           submittedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -327,33 +378,15 @@ export function ExamInterfacePage() {
         return;
       }
 
-      const startedAtMs =
-        typeof att.startedAtMs === 'number' && att.startedAtMs > 0
-          ? att.startedAtMs
-          : att.expiresAtMs - test.durationMinutes * 60_000;
-      let serverEvalStatus = 'pending_evaluation';
-      try {
-        const evalRes = await apiRequest<{ status: string }>('/api/exam/submit', {
-          method: 'POST',
-          body: {
-            attemptId: att.id,
-            testId: test.id,
-            studentProfileId: studentProfile.profileId,
-            studentUsername: studentProfile.username,
-            studentName: studentProfile.displayName,
-            studentGroup: studentProfile.group || 'General',
-            startedAtMs,
-            expiresAtMs: att.expiresAtMs,
-            timerSignature: att.timerSignature,
-            questionOrder: att.questionOrder,
-            answers: answersRef.current,
-            submissionReason: reason,
-            violationCount: violationsRef.current.length,
-          },
-        });
-        serverEvalStatus = evalRes.status;
-      } catch (err) {
-        console.error('Server evaluation warning:', err);
+      if (evaluatedResult) {
+        try {
+          sessionStorage.setItem(
+            `examdesk_result_${att.id}`,
+            JSON.stringify(evaluatedResult)
+          );
+        } catch {
+          // Ignore storage quota restrictions
+        }
       }
 
       await writeAuditLog({
@@ -363,14 +396,17 @@ export function ExamInterfacePage() {
         action: 'EXAM_SUBMITTED',
         targetType: 'attempt',
         targetId: att.id,
-        details: `Submitted "${test.title}" (${reason}). Violations: ${violationsRef.current.length}. Evaluation: ${serverEvalStatus}.`,
+        details: `Submitted "${test.title}" (${effectiveReason}). Violations: ${violationsRef.current.length}. Evaluation: ${serverEvalStatus}.`,
       });
 
       if (document.fullscreenElement) {
         await document.exitFullscreen().catch(() => {});
       }
 
-      navigate(`/student/results/${att.id}`, { replace: true });
+      navigate(`/student/results/${att.id}`, {
+        replace: true,
+        state: evaluatedResult ? { evaluatedResult } : undefined,
+      });
     },
     [firebaseUser, navigate, studentProfile, test]
   );

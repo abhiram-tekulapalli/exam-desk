@@ -129,7 +129,8 @@ export function AdminCreateTest() {
           setAssignmentMode(t.assignmentMode);
           setAssignedGroup(t.assignedGroup);
           setAssignedStudentProfileIds(t.assignedStudentProfileIds || []);
-          setSelectedIds(t.questionIds || []);
+          const validQuestionIds = new Set(qList.map((q) => q.id));
+          setSelectedIds((t.questionIds || []).filter((qId) => validQuestionIds.has(qId)));
           setRandomizeQuestions(t.questionSettings.randomizeQuestions);
           setRandomizeOptions(t.questionSettings.randomizeOptions);
           setAllowNavigation(t.questionSettings.allowNavigation);
@@ -212,8 +213,23 @@ export function AdminCreateTest() {
     setErrorMsg(null);
 
     const trimmedTitle = title.trim();
+    const trimmedDescription = description.trim();
+    const trimmedCategory = category.trim() || 'General';
+    const trimmedInstructions = instructions.trim();
     if (!trimmedTitle || trimmedTitle.length > 200) {
       setErrorMsg('Examination title must be between 1 and 200 characters.');
+      return;
+    }
+    if (trimmedDescription.length > 2000) {
+      setErrorMsg('Description must be at most 2000 characters.');
+      return;
+    }
+    if (trimmedCategory.length > 120) {
+      setErrorMsg('Category must be at most 120 characters.');
+      return;
+    }
+    if (trimmedInstructions.length > 6000) {
+      setErrorMsg('Candidate instructions must be at most 6000 characters.');
       return;
     }
     if (!Number.isFinite(durationMinutes) || durationMinutes < 1 || durationMinutes > 600) {
@@ -276,9 +292,9 @@ export function AdminCreateTest() {
         test: {
           id,
           title: trimmedTitle,
-          description: description.trim(),
-          category: category.trim() || 'General',
-          instructions: instructions.trim(),
+          description: trimmedDescription,
+          category: trimmedCategory,
+          instructions: trimmedInstructions,
           durationMinutes: Number(durationMinutes),
           maxMarks: Number(maxMarks.toFixed(2)),
           passingPercentage: Number(passingPercentage),
